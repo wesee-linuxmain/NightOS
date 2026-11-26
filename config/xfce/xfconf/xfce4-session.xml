@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Sessione predefinita di NightOS (X11).
+     Il file fornito dal pacchetto xfce4-session avvia anche "Thunar --daemon":
+     qui il file manager e' Nemo, quindi Thunar non c'e' e xfce4-session
+     fallirebbe l'avvio della sessione. Restano solo i componenti installati.
+     E' definita la sola sessione di riserva X11: NightOS non usa la sessione
+     Wayland di XFCE (nessun compositore Wayland e' installato) e una seconda
+     proprieta' "sessions" nello stesso canale era una configurazione
+     duplicata (xfconf unisce i due blocchi).
+     LockCommand: il blocco della sessione (menu, xflock4, tasto) esegue
+     light-locker, che copre la sessione sulla stessa VT e prende la tastiera.
+     Lasciarlo vuoto non blocca niente: libxfce4ui ripiegherebbe su
+     xscreensaver, che non e' installato. -->
+<channel name="xfce4-session" version="1.0">
+  <property name="general" type="empty">
+    <property name="FailsafeSessionName" type="string" value="Failsafe"/>
+    <property name="LockCommand" type="string" value="light-locker-command --lock"/>
+  </property>
+  <property name="sessions" type="empty">
+    <property name="Failsafe" type="empty">
+      <property name="IsFailsafe" type="bool" value="true"/>
+      <property name="Count" type="int" value="4"/>
+      <property name="Client0_Command" type="array">
+        <value type="string" value="xfwm4"/>
+      </property>
+      <property name="Client0_Priority" type="int" value="15"/>
+      <property name="Client0_PerScreen" type="bool" value="false"/>
+      <property name="Client1_Command" type="array">
+        <value type="string" value="xfsettingsd"/>
+      </property>
+      <property name="Client1_Priority" type="int" value="20"/>
+      <property name="Client1_PerScreen" type="bool" value="false"/>
+      <property name="Client2_Command" type="array">
+        <value type="string" value="xfce4-panel"/>
+      </property>
+      <property name="Client2_Priority" type="int" value="25"/>
+      <property name="Client2_PerScreen" type="bool" value="false"/>
+      <property name="Client3_Command" type="array">
+        <value type="string" value="xfdesktop"/>
+      </property>
+      <property name="Client3_Priority" type="int" value="35"/>
+      <property name="Client3_PerScreen" type="bool" value="false"/>
+    </property>
+  </property>
+</channel>

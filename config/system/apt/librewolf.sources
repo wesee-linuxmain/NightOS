@@ -1,0 +1,19 @@
+# NightOS - browser predefinito: LibreWolf.
+#
+# LibreWolf non e' nei repository Debian: il browser arriva dal repository
+# ufficiale del progetto, in formato deb822 e con la chiave pubblica gia'
+# presente nel repository NightOS (config/system/apt/librewolf.gpg,
+# impronta 662E3CDD6FE329002D0CA5BB40339DD82B12EF16).
+#
+# Un solo pacchetto (librewolf) e una sola suite (librewolf): il repository non
+# puo' sostituire pacchetti Debian. Il pin in librewolf.pref gli permette di
+# ricevere gli aggiornamenti con "apt upgrade" (nightos-update).
+#
+# Il repository precedente (deb.librewolf.net) e' stato dismesso dal progetto a
+# novembre 2026: repo.librewolf.net e' l'indirizzo corrente.
+Types: deb
+URIs: https://repo.librewolf.net
+Suites: librewolf
+Components: main
+Architectures: amd64
+Signed-By: /etc/apt/keyrings/librewolf.gpg

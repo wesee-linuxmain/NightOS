@@ -1,0 +1,71 @@
+#!/bin/sh
+# NightOS - guard for XFCE logout and shutdown requests.
+#
+# Installed as /usr/local/bin/xfce4-session-logout (it precedes /usr/bin in
+# PATH): xfce4-session, whiskermenu and xfce4-power-manager call the command by
+# name, so they pass through here without touching the Debian package.
+#
+# Why it is needed: two close requests (double click, or a second click during
+# a shutdown already in progress) make the second one fail with
+#   GDBus.Error: org.xfce.SessionManager.Error.Failed:
+#   the session manager must be idle at shutdown request
+# and the user sees an error while the shutdown has started anyway. Here the
+# first request holds a lock until it ends and later ones get a notice and exit
+# with 0. No kill, no lowered timeouts, no unmounting: xfce4-session performs
+# the orderly shutdown.
+#
+# Messages follow the language chosen at first boot (catalog of the NightOS
+# commands); English is the source language, so a missing catalog still prints
+# English.
+set -u
+
+REAL=/usr/bin/xfce4-session-logout
+[ -x "$REAL" ] || exit 127
+
+CATALOG=/usr/local/lib/nightos/catalog/it.tsv
+LANG_FILE=/var/lib/nightos/language
+if [ "$(sed -n '1s/[[:space:]]//g;p' "$LANG_FILE" 2>/dev/null)" = "it" ] && [ -r "$CATALOG" ]; then
+    t() {
+        awk -F'\t' -v k="$1" '$1 == k { print $2; found = 1; exit }
+            END { if (!found) print k }' "$CATALOG" 2>/dev/null || printf '%s' "$1"
+    }
+else
+    t() { printf '%s' "$1"; }
+fi
+
+# without an action (dialog only) there is nothing to protect
+case "${1:-}" in
+    --logout|--halt|--reboot|--suspend|--hibernate|--switch-user) : ;;
+    *) exec "$REAL" "$@" ;;
+esac
+
+rundir="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+mkdir -p "$rundir" 2>/dev/null || rundir=/tmp
+lock="$rundir/nightos-exit.lock"
+
+notify() {
+    command -v notify-send >/dev/null 2>&1 &&
+        notify-send -i system-shutdown "NightOS" "$1" 2>/dev/null
+    printf 'NightOS: %s\n' "$1" >&2
+}
+
+# the descriptor stays open (exec) inside the real process too: the lock covers
+# the whole operation, not just the initial check.
+exec 9>"$lock" 2>/dev/null || exit 0
+if ! flock -n 9; then
+    notify "$(t 'Operation already in progress: please wait.')"
+    exit 0
+fi
+
+# No sync here: systemd syncs every mounted filesystem before unmounting them
+# (systemd-shutdown), so the persistence is safe anyway. A synchronous sync at
+# this point blocked the user's request until all dirty cache was written to the
+# USB stick (seconds or tens of seconds with the browser open): the shutdown
+# menu looked unresponsive. To force the write now, use nightos-save.
+case "$1" in
+    --halt)          notify "$(t 'Shutting down...')" ;;
+    --reboot)        notify "$(t 'Rebooting...')" ;;
+    --logout)        notify "$(t 'Logging out...')" ;;
+    *)               notify "$(t 'Request sent:') $1" ;;
+esac
+exec "$REAL" "$@"

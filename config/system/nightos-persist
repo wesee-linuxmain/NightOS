@@ -1,0 +1,88 @@
+#!/bin/bash
+# nightos-persist - gestione della partizione persistente NightOS
+# NON formatta mai automaticamente: 'format' richiede conferma esplicita digitata.
+set -uo pipefail
+
+# percorsi, etichette e ricerche dei dispositivi (/usr/local/lib/nightos/common.sh)
+for _lib in /usr/local/lib/nightos/common.sh "$(dirname "$0")/lib/nightos-common.sh"; do
+    [ -r "$_lib" ] && . "$_lib" && break
+done
+[ -n "${NIGHTOS_LABEL_PERSIST:-}" ] || { echo "$(n_ 'ERROR: nightos-common.sh library not found')" >&2; exit 1; }
+
+h() { printf '%s== %s ==%s\n' "$BLUE" "$*" "$N"; }
+die() { printf '%sERRORE:%s %s\n' "$RED" "$N" "$*" >&2; exit 1; }
+
+LABEL=$NIGHTOS_LABEL_PERSIST
+PERSIST_MNT=$NIGHTOS_PERSIST
+
+# la ricerca per etichetta sta nella libreria condivisa
+find_part() { nightos_persist_partition || true; }
+
+cmd_status() {
+  h "$(nf_ 'persistent partition (LABEL=%s)' "$LABEL")"
+  dev=$(find_part)
+  if [ -z "$dev" ]; then
+    printf "$(n_ '  %snot found%s: the system is running in temporary mode.\n')" "$YELLOW" "$N"
+    echo  "$(n_ '  To create it: sudo nightos-persist format /dev/sdXN  (destructive operation)')"
+    return 1
+  fi
+  printf "$(n_ '  device: %s\n')" "$dev"
+  printf '  filesystem : %s\n' "$(blkid -o value -s TYPE "$dev" 2>/dev/null)"
+  printf '  UUID       : %s\n' "$(blkid -o value -s UUID "$dev" 2>/dev/null)"
+  printf '  dimensione : %s\n' "$(blockdev --getsize64 "$dev" 2>/dev/null | awk '{printf "%.1f GiB\n", $1/1024/1024/1024}')"
+  if mountpoint -q "$PERSIST_MNT"; then
+    printf "$(n_ '  state      : %smounted%s on %s\n')" "$GREEN" "$N" "$PERSIST_MNT"
+    df -h "$PERSIST_MNT" | sed 's/^/  /'
+    echo "  overlay    : $(du -sh "$PERSIST_MNT/overlay" 2>/dev/null | cut -f1) in /run/nightos/persist/overlay"
+    echo "  home       : $(du -sh "$PERSIST_MNT/home" 2>/dev/null | cut -f1) in /run/nightos/persist/home"
+  else
+    printf "$(n_ '  state      : %snot mounted%s (booted without persistence?)\n')" "$YELLOW" "$N"
+  fi
+}
+
+cmd_init() {
+  # prepara la struttura su una partizione ext4 gia' esistente (non distruttivo)
+  dev=${1:-$(find_part)}
+  [ -n "$dev" ] || die "partition not found (LABEL=$LABEL)"
+  mountpoint -q "$PERSIST_MNT" || mount "$dev" "$PERSIST_MNT" || die "$(n_ 'mount failed')"
+  mkdir -p "$PERSIST_MNT"/{overlay/upper,overlay/work,home,backup}
+  chown -R 1000:1000 "$PERSIST_MNT/home"
+  echo "struttura pronta su $PERSIST_MNT"
+}
+
+cmd_format() {
+  dev=${1:-}
+  [ -n "$dev" ] || die "$(n_ 'usage: nightos-persist format /dev/sdXN (partition of a USB stick)')"
+  [ -b "$dev" ] || die "$dev is not a block device"
+
+  # --- protezione dei dischi interni (stesse regole della scrittura USB) ---
+  local type tran root_src root_disk
+  type=$(lsblk -dno TYPE "$dev" 2>/dev/null | xargs)
+  [ "$type" = "part" ] || die "$dev is a whole disk: give a PARTITION of the stick"
+  nightos_device_authorized "$dev" \
+    || die "$dev is not a removable/USB device: formatting refused"
+  tran=$(lsblk -dno TRAN "$dev" 2>/dev/null | xargs)
+  root_src=$(findmnt -no SOURCE / 2>/dev/null || true)
+  root_disk=$(lsblk -no PKNAME "$root_src" 2>/dev/null | head -1)
+  if [ -n "$root_disk" ] && [ "$root_disk" = "$(lsblk -no PKNAME "$dev" | head -1)" ]; then
+    die "$dev belongs to the system disk: operation refused"
+  fi
+
+  echo "WARNING: this operation ERASES ALL DATA on $dev"
+  echo "  modello: $(lsblk -dno MODEL "$dev" 2>/dev/null | xargs)"
+  echo "  size   : $(lsblk -dno SIZE "$dev" 2>/dev/null | xargs)"
+  echo "  bus    : $tran"
+  echo "  fs     : $(blkid -o value -s TYPE "$dev" 2>/dev/null || echo "$(n_ 'none')")"
+  printf "$(n_ 'Type exactly FORMATTA to continue: ')"
+  read -r ans
+  [ "$ans" = "FORMATTA" ] || die "$(n_ 'cancelled')"
+  mkfs.ext4 -L "$LABEL" -m 1 "$dev" || die "$(n_ 'mkfs.ext4 failed')"
+  echo "persistence created on $dev (label $LABEL)"
+}
+
+case "${1:-status}" in
+  status)  cmd_status ;;
+  init)    shift; cmd_init "$@" ;;
+  format)  shift; cmd_format "$@" ;;
+  *) echo "$(n_ 'usage: nightos-persist [status|init [dev]|format /dev/sdXN]')"; exit 1 ;;
+esac

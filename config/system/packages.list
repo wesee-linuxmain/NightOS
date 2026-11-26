@@ -1,0 +1,130 @@
+# NightOS 1.0 - elenco pacchetti del rootfs (configurazione minimale)
+# Base: Debian 13 "trixie" amd64 (stable, 13.7). Installazione --no-install-recommends.
+# Ogni voce riporta accanto la propria motivazione; le applicazioni richieste
+# sono LibreWolf, Nemo e Konsole.
+#
+# Regola: qui c'e' solo cio' che serve al sistema per avviarsi, gestirsi e offrire
+# le tre applicazioni richieste (LibreWolf, Nemo, Konsole). Tutto il resto si
+# installa con APT quando serve. Niente doppioni: un solo browser, un solo file
+# manager, un solo terminale, nessun ambiente di sviluppo.
+#
+# LibreWolf non e' nei repository Debian e non compare qui: configure-rootfs.sh
+# lo installa dal repository ufficiale del progetto (config/system/apt/) e
+# rimuove Firefox ESR.
+
+# --- sistema base / init ---
+busybox-static            # shell di recupero e initramfs
+systemd
+systemd-sysv
+dbus                      # bus di sistema, richiesto da NetworkManager, udisks2, XFCE
+udev                      # /dev dinamico (dischi USB, input, rete)
+kmod                      # modprobe per i moduli del kernel
+util-linux                # mount, blkid, mkfs wrapper, dmesg, fdisk/sfdisk
+procps                    # ps, free, top: gestione dei processi
+bash
+locales                   # en_US.UTF-8 (predefinito) e it_IT.UTF-8
+console-setup             # font e mappa della console
+keyboard-configuration    # tastiera (us predefinita, it selezionabile al primo avvio)
+tzdata                    # fuso orario Europe/Rome
+ca-certificates           # HTTPS per APT e per il repository del browser
+sudo                      # comandi NightOS e amministrazione senza login root
+nano                      # unico editor testuale di sistema
+less                      # lettura di log e file lunghi
+
+# --- kernel, driver e firmware ---
+linux-image-amd64
+linux-base
+firmware-linux-free
+firmware-misc-nonfree
+# GPU: AMD/ATI (amdgpu, radeon), Intel (i915, xe), NVIDIA con nouveau.
+# Senza i firmware la GPU funziona solo con il framebuffer di base (vesa/fbdev):
+# XFCE resta utilizzabile, ma senza KMS e senza accelerazione.
+firmware-amd-graphics
+firmware-intel-graphics   # iGPU Intel (i915, xe): HD/UHD/Iris/Iris Xe/Arc
+firmware-nvidia-graphics  # GPU NVIDIA con driver libero nouveau
+# nouveau su Turing (RTX 20xx) e successivi richiede il firmware GSP: senza,
+# la scheda resta su framebuffer di base. Richiede anche il driver nvidia-gsp
+# del kernel, che Debian fornisce con linux-image-amd64.
+firmware-nvidia-gsp     # GPU NVIDIA Turing/Ampere/Ada con nouveau
+# Wi-Fi: Intel, Qualcomm Atheros, Realtek, Broadcom/Cypress, MediaTek/Ralink
+firmware-atheros
+firmware-iwlwifi
+firmware-realtek          # Ethernet r8169/rtl_nic e Wi-Fi Realtek rtl8xxxu
+firmware-brcm80211        # Wi-Fi Broadcom/Cypress (brcmfmac, brcmsmac: PCIe e USB)
+firmware-mediatek         # Wi-Fi MediaTek/Ralink (mt76: mt7921/mt7922, adattatori USB)
+# Audio: DSP Intel SOF (Skylake e successivi) e profili ALSA (UCM) per i codec.
+# Senza firmware-sof-signed l'audio su molti portatili recenti non si inizializza.
+firmware-sof-signed
+alsa-ucm-conf
+amd64-microcode
+intel-microcode
+
+# --- server grafico ---
+xserver-xorg
+xserver-xorg-video-all        # tutti i driver video liberi (Intel, AMD, NVIDIA nouveau, VM)
+xserver-xorg-input-all        # tastiere, touchpad, mouse
+x11-xserver-utils             # xrandr, xrdb, xset: usati dalla sessione XFCE
+xkb-data                      # layout tastiera per X
+
+# --- ambiente desktop XFCE (solo componenti) ---
+xfce4-session                 # sessione, logout, salvataggio della sessione
+dbus-x11                      # dbus-launch: senza, xfce4-session termina subito
+xfwm4                         # window manager
+xfce4-panel                   # pannello
+xfce4-settings                # impostazioni di sistema (aspetto, display, tastiera)
+xfconf                        # archivio delle impostazioni XFCE
+xfdesktop4                    # sfondo e icone del desktop
+xfce4-whiskermenu-plugin      # menu applicazioni del pannello
+xfce4-power-manager           # spegnimento, sospensione, luminosita', batteria
+xfce4-pulseaudio-plugin       # volume nel pannello (usato insieme a pipewire-pulse)
+xfce4-notifyd                 # notifiche di rete, batteria, aggiornamenti
+xfce4-taskmanager             # monitor dei processi (unico, al posto di htop)
+adwaita-icon-theme            # icone di sistema per menu e applicazioni
+fonts-dejavu-core             # font di base per interfaccia e pagine web
+xdg-user-dirs                 # cartelle localizzate (Scaricati, Documenti, ...)
+
+# --- sessione grafica ---
+lightdm
+lightdm-gtk-greeter
+light-locker                   # blocco sessione: copre la sessione sulla stessa VT (autostart fornito dal pacchetto)
+
+# --- applicazioni richieste ---
+nemo                          # file manager (Cinnamon, disponibile in trixie)
+libgdk-pixbuf2.0-bin        # anteprime (miniature) delle immagini in Nemo
+konsole                       # terminale (KDE, disponibile in trixie)
+
+# --- montaggio dispositivi USB e privilegi ---
+udisks2                       # montaggio/smontaggio dischi da Nemo
+gvfs                          # volumi, cestino, reti locali per Nemo
+polkitd                       # autorizzazioni per udisks2, rete, energia
+pkexec                        # escalation con dialogo polkit (setuid, verificato da verify)
+libnotify-bin                 # notify-send: avvisi dello spazio esaurito nel pannello
+upower                        # stato batteria per xfce4-power-manager
+
+# --- rete ---
+network-manager               # connessioni Ethernet e Wi-Fi
+network-manager-applet        # icona di rete nel pannello
+nm-connection-editor          # configurazione di Wi-Fi, VPN, IP statico
+wpasupplicant                 # WPA/WPA2
+iw                            # strumenti wireless di base
+rfkill                        # accensione/spegnimento radio Wi-Fi e Bluetooth
+iproute2                      # ip, ss
+iputils-ping                  # ping per diagnostica
+nftables                      # firewall NightOS (policy in ingresso: drop)
+
+# --- audio ---
+pipewire                      # server audio moderno (basso consumo)
+pipewire-pulse                # compatibilita' PulseAudio (LibreWolf, XFCE)
+wireplumber                   # gestione dispositivi audio
+alsa-utils                    # alsamixer per la diagnostica
+pavucontrol                   # scelta dispositivi e volumi per applicazione
+
+# --- servizi di sistema usati da NightOS ---
+e2fsprogs                     # mkfs.ext4/fsck.ext4 della persistenza
+squashfs-tools                # mksquashfs/unsquashfs per nightos-update --rebuild/--rollback
+tar                           # backup e ripristino
+zstd                          # compressione dei backup
+xz-utils                      # compressione dell'initramfs
+gzip                          # initramfs e file .gz
+pciutils                      # lspci (diagnostica hardware)
+usbutils                      # lsusb (diagnostica porte USB)

@@ -1,0 +1,648 @@
+#!/bin/bash
+# nightos-update - full NightOS update.
+#
+#   sudo nightos-update              updates packages, NightOS components,
+#                                    initramfs and boot files on the stick
+#   nightos-update --check           shows what would be updated (no change)
+#   sudo nightos-update --rollback   goes back to the previous kernel/initramfs
+#   sudo nightos-update --rebuild    rebuilds the Live image (squashfs)
+#   sudo nightos-update --repair     restores the original NightOS components
+#
+# Options: --yes (no questions), --no-backup, --force, --help
+set -Eeuo pipefail
+export LC_ALL=C
+
+# percorsi, etichette e ricerche dei dispositivi (/usr/local/lib/nightos/common.sh)
+for _lib in /usr/local/lib/nightos/common.sh "$(dirname "$0")/lib/nightos-common.sh"; do
+    [ -r "$_lib" ] && . "$_lib" && break
+done
+[ -n "${NIGHTOS_PERSIST:-}" ] || { echo "$(n_ 'ERROR: nightos-common.sh library not found')" >&2; exit 1; }
+
+APT_CACHE=()
+
+VERSION_MARKER=/etc/nightos-release
+LOG=/var/log/nightos-update.log
+STATE=/var/lib/nightos
+PERSIST=$NIGHTOS_PERSIST
+# Partizione di avvio (kernel, initramfs, GRUB, immagine Live): nel layout
+# attuale e' la FAT32 NIGHTOS-SYS; la ricerca per etichetta sta nella libreria
+# condivisa e copre anche NIGHTOS-ESP e i supporti 0.2.
+esp_dev() { nightos_boot_partition || true; }
+BASE=/usr/share/nightos
+
+MODE=update
+ASSUME=no
+DO_BACKUP=yes
+FORCE=no
+
+C_B=$'\033[1;36m'; C_G=$'\033[1;32m'; C_Y=$'\033[1;33m'; C_R=$'\033[1;31m'; C_N=$'\033[0m'
+log()  { printf '%s[update]%s %s\n' "$C_B" "$C_N" "$*"; }
+ok()   { printf '%s  OK%s %s\n' "$C_G" "$C_N" "$*"; }
+warn() { printf '%s  AVVISO%s %s\n' "$C_Y" "$C_N" "$*"; }
+fail() { printf "$(n_ '%s  ERROR%s %s\n')" "$C_R" "$C_N" "$*" >&2; }
+die()  { fail "$*"; printf '\nlog completo: %s\n' "$LOG" >&2; exit 1; }
+
+usage() {
+    nightos_usage "$0" 2 11
+}
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --check|-c) MODE=check ;;
+        --rollback) MODE=rollback ;;
+        --rebuild) MODE=rebuild ;;
+        --repair) MODE=repair ;;
+        --yes|-y) ASSUME=yes ;;
+        --no-backup) DO_BACKUP=no ;;
+        --force) FORCE=yes; ASSUME=yes ;;
+        --help|-h) usage; exit 0 ;;
+        *) die "$(nf_ 'unknown option: %s (use --help)' "$1")" ;;
+    esac
+    shift
+done
+
+if [ "$(id -u)" -ne 0 ]; then
+    printf '%sERRORE:%s servono i privilegi di amministratore.\n' "$C_R" "$C_N" >&2
+    printf "$(n_ '  run: %s nightos-update %s\n')" \
+        "$(printf 's%s' 'udo')" "$( [ "$MODE" = update ] || printf -- '--%s' "$MODE" )" >&2
+    exit 1
+fi
+
+mkdir -p "$STATE" /var/log
+touch "$LOG"
+
+# registro: tutto quello che segue finisce anche nel log
+exec > >(tee -a "$LOG") 2>&1
+# shellcheck disable=SC2154
+# (rc e' assegnato dentro il trap)
+# 100 non e' un'interruzione: e' l'esito di --check con aggiornamenti disponibili
+trap 'rc=$?; if [ "$rc" -ne 0 ] && [ "$rc" -ne 100 ]; then printf "\n%s[update] interrotto (codice %s)%s\n" "$C_R" "$rc" "$C_N" >&2; fi' EXIT
+printf '\n===== %s: nightos-update %s =====\n' "$(date -Is)" "$MODE"
+
+# ------------------------------------------------------------------ utilità
+mkdir -p "$STATE"
+
+# La partizione di avvio e' quasi sempre gia' montata: e' il supporto Live da cui
+# il kernel legge il squashfs (/run/nightos/medium). Montarla una seconda volta
+# non e' possibile ("already mounted"): si riusa quel mount rendendolo scrivibile
+# e non lo si smonta all'uscita, perche' il sistema ci sta ancora leggendo.
+ESP_MNT=""
+ESP_OWN=no
+esp_mount() {   # $1 = dispositivo -> imposta ESP_MNT
+    local dev=$1 cur
+    cur=$(findmnt -no TARGET --source "$dev" 2>/dev/null | head -1)
+    if [ -n "${cur:-}" ]; then
+        mount -o remount,rw "$cur" 2>/dev/null || true
+        ESP_MNT=$cur
+        ESP_OWN=no
+        return 0
+    fi
+    ESP_MNT=$(mktemp -d)
+    if ! mount -o rw,noatime "$dev" "$ESP_MNT"; then
+        rmdir "$ESP_MNT" 2>/dev/null || true
+        ESP_MNT=""
+        return 1
+    fi
+    ESP_OWN=yes
+}
+
+esp_umount() {
+    [ -n "${ESP_MNT:-}" ] || return 0
+    sync
+    if [ "$ESP_OWN" = yes ]; then
+        umount "$ESP_MNT" 2>/dev/null || true
+        rmdir "$ESP_MNT" 2>/dev/null || true
+    fi
+    ESP_MNT=""
+}
+persist_active() { mountpoint -q "$PERSIST" 2>/dev/null && [ -d "$PERSIST/overlay/upper" ]; }
+free_kb() { df -k --output=avail "$1" 2>/dev/null | tail -1 | tr -d ' '; }
+
+# dpkg usa un lock esclusivo: se un altro processo lo tiene (aggiornamento
+# interrotto, dpkg ancora attivo) si attende invece di segnalare un errore.
+dpkg_audit() {
+    local i=0 out
+    while [ "$i" -lt 90 ]; do
+        out=$(dpkg --audit 2>&1 || true)
+        case "$out" in
+            *bloccato*|*locked*|*"database in scrittura"*) sleep 2; i=$((i + 2)); continue ;;
+        esac
+        printf '%s' "$out"
+        return 0
+    done
+    printf '%s' "$out"
+    return 0
+}
+have_net() {
+    ping -c1 -W3 1.1.1.1 >/dev/null 2>&1 && return 0
+    getent hosts deb.debian.org >/dev/null 2>&1
+}
+confirm() {
+    [ "$ASSUME" = yes ] && return 0
+    printf '%s [S/n] ' "$1"
+    read -r a
+    case "${a:-s}" in s|S|y|Y|"") return 0 ;; *) return 1 ;; esac
+}
+banner() {
+    printf '\n%s=== %s ===%s\n' "$C_B" "$*" "$C_N"
+}
+version_info() {
+    [ -r "$VERSION_MARKER" ] && . "$VERSION_MARKER"
+    printf '  NightOS %s (%s)\n' "${NIGHTOS_VERSION:-?}" "${NIGHTOS_BASE:-?}"
+    printf '  kernel in esecuzione: %s\n' "$(uname -r)"
+}
+
+# ------------------------------------------------------- backup prima dei lavori
+backup_state() {
+    banner "$(n_ 'System state backup')"
+    if ! persist_active; then
+        warn "$(n_ 'persistence not active: no backup possible')"
+        return 0
+    fi
+    local dir="$PERSIST/backups" stamp out
+    mkdir -p "$dir"
+    stamp=$(date +%Y%m%d-%H%M%S)
+    out="$dir/pre-update-$stamp.tar.zst"
+    log "saving /etc and the package list in $out"
+    {
+        tar --zstd -cpf "$out" -C / etc 2>/dev/null
+        dpkg --get-selections > "$PERSIST/backups/selections-$stamp.txt" 2>/dev/null || true
+        cp -f "$VERSION_MARKER" "$PERSIST/backups/nightos-release-$stamp" 2>/dev/null || true
+    } || warn "partial backup (check the space on $PERSIST)"
+    if [ -f "$out" ]; then
+        sha256sum "$out" > "$out.sha256"
+        ok "backup: $out ($(du -h "$out" | cut -f1))"
+        ls -1t "$dir"/pre-update-*.tar.zst 2>/dev/null | tail -n +6 | while read -r old; do
+            rm -f "$old" "$old.sha256"
+        done
+    fi
+}
+
+# ------------------------------------------------------------------ componenti
+# Gli elenchi si leggono dalle copie installate: un comando nuovo entra in
+# verifica e in --repair senza modificare questo script (prima l'elenco era
+# scritto qui e i comandi aggiunti dopo restavano fuori).
+COMPONENTS=$(cd "$BASE/components" 2>/dev/null && ls -1 nightos-* 2>/dev/null | tr '\n' ' ')
+ETC_COMPONENTS=$(cd "$BASE/etc" 2>/dev/null && find . -type f -printf '%P\n' | sort | tr '\n' ' ')
+# guardie installate in /usr/local/bin (lock di LibreWolf, spegnimento XFCE)
+BIN_COMPONENTS=$(cd "$BASE/wrappers" 2>/dev/null && ls -1 2>/dev/null | tr '\n' ' ')
+# librerie condivise dei comandi (percorsi, etichette, initramfs): una copia
+# per file in /usr/local/lib/nightos, sorgente in config/system/lib/
+LIB_DIR=/usr/local/lib/nightos
+
+components_verify() {
+    local bad=0 f
+    banner "Componenti NightOS"
+    for f in $COMPONENTS; do
+        if [ ! -x "/usr/local/sbin/$f" ]; then
+            fail "manca /usr/local/sbin/$f"; bad=$((bad + 1))
+        fi
+    done
+    for f in $ETC_COMPONENTS; do
+        [ -e "/etc/$f" ] || { warn "manca /etc/$f"; }
+    done
+    for f in $BIN_COMPONENTS; do
+        [ -x "/usr/local/bin/$f" ] || { fail "manca /usr/local/bin/$f"; bad=$((bad + 1)); }
+    done
+    for f in "$BASE"/components/lib/*.sh; do
+        [ -f "$f" ] || continue
+        [ -r "$LIB_DIR/$(basename "$f")" ] || {
+            fail "manca $LIB_DIR/$(basename "$f")"; bad=$((bad + 1)); }
+    done
+    if [ -r "$BASE/manifest.sha256" ]; then
+        while read -r sum path; do
+            [ -e "$path" ] || continue
+            [ "$(sha256sum "$path" | cut -d' ' -f1)" = "$sum" ] || {
+                warn "componente modificato: $path"; bad=$((bad + 1)); }
+        done < "$BASE/manifest.sha256"
+    fi
+    if [ "$bad" -eq 0 ]; then
+        ok "componenti integri ($(printf '%s\n' $COMPONENTS | wc -w) comandi + configurazioni)"
+    else
+        warn "$bad componenti mancanti o modificati: 'nightos-update --repair' li ripristina"
+    fi
+}
+
+components_repair() {
+    banner "$(n_ 'Restoring NightOS components')"
+    local f n=0
+    for f in $COMPONENTS; do
+        if [ -f "$BASE/components/$f" ]; then
+            install -m 0755 "$BASE/components/$f" "/usr/local/sbin/$f"; n=$((n + 1))
+        fi
+    done
+    for f in "$BASE"/components/lib/*.sh; do
+        [ -f "$f" ] || continue
+        install -D -m 0644 "$f" "$LIB_DIR/$(basename "$f")"; n=$((n + 1))
+    done
+    local rel
+    for rel in $ETC_COMPONENTS; do
+        if [ -f "$BASE/etc/$rel" ]; then
+            install -D -m 0644 "$BASE/etc/$rel" "/etc/$rel"; n=$((n + 1))
+        fi
+    done
+    for f in $BIN_COMPONENTS; do
+        if [ -f "$BASE/wrappers/$f" ]; then
+            install -D -m 0755 "$BASE/wrappers/$f" "/usr/local/bin/$f"; n=$((n + 1))
+        fi
+    done
+    ok "$n componenti ripristinati"
+    components_verify
+}
+
+# --------------------------------------------------------------- aggiorna apt
+apt_repo_check() {
+    banner "$(n_ 'Repositories and connectivity')"
+    if ! have_net; then
+        fail "$(n_ 'no Internet connection')"
+        printf "$(n_ '  diagnosis: nightos-netcheck\n  the repositories are unreachable: update cancelled\n')" >&2
+        exit 2
+    fi
+    ok "$(n_ 'Internet connection available')"
+    local after
+    if ! apt-get update -o Acquire::Retries=3 2>&1 | sed 's/^/    /'; then
+        fail "$(n_ 'apt-get update failed (unreachable repositories or invalid signature)')"
+        return 1
+    fi
+    # i repository locali (file://) non copiano gli indici in /var/lib/apt/lists:
+    # il controllo utile e' che apt sappia elencare almeno un pacchetto.
+    after=$(apt-cache pkgnames 2>/dev/null | grep -c . || true)
+    [ "${after:-0}" -gt 0 ] || { fail "$(n_ 'no package index available')"; return 1; }
+    ok "package indexes updated ($after packages indexed)"
+    if grep -rqs '^deb \[trusted=yes\]' /etc/apt/sources.list /etc/apt/sources.list.d/ 2>/dev/null; then
+        warn "$(n_ 'a repository with '"'"'trusted=yes'"'"' is present (signature not verified)')"
+    fi
+}
+
+apt_cache_setup() {
+    # con la persistenza attiva la cache dei .deb va sulla chiavetta, non nella
+    # RAM (l'overlay vive in tmpfs: 100 MB di cache = 100 MB di RAM in meno).
+    if persist_active; then
+        mkdir -p "$PERSIST/apt-cache/archives/partial"
+        APT_CACHE=(-o "Dir::Cache::archives=$PERSIST/apt-cache/archives")
+    else
+        APT_CACHE=()
+    fi
+}
+
+upgradable_count() {
+    apt-get -s full-upgrade "${APT_CACHE[@]}" 2>/dev/null | awk '/^Inst /{n++} END{print n+0}'
+}
+
+show_upgradable() {
+    apt list --upgradable 2>/dev/null | sed '1d' | sed 's/^/    /' | head -40
+    local n
+    n=$(apt list --upgradable 2>/dev/null | sed '1d' | wc -l)
+    if [ "$n" -gt 40 ]; then
+        echo "    ... e altri $((n - 40)) pacchetti"
+    fi
+    return 0
+}
+
+# -------------------------------------------------------------------- kernel
+newest_kernel() { ls /lib/modules 2>/dev/null | sort -V | tail -1; }
+esp_version() {
+    local dev
+    dev=$(esp_dev)
+    [ -n "$dev" ] || { echo ""; return; }
+    if mountpoint -q /run/nightos/esp 2>/dev/null; then
+        cat /run/nightos/esp/boot/kernel-version 2>/dev/null || echo ""
+    else
+        local tmp; tmp=$(mktemp -d)
+        if mount -o ro "$dev" "$tmp" 2>/dev/null; then
+            cat "$tmp/boot/kernel-version" 2>/dev/null || echo ""
+            umount "$tmp" 2>/dev/null || true
+        fi
+        rmdir "$tmp" 2>/dev/null || true
+    fi
+}
+
+kernel_status() {
+    local run inst esp
+    run=$(uname -r); inst=$(newest_kernel); esp=$(esp_version)
+    printf '  in esecuzione : %s\n' "$run"
+    printf '  installato    : %s%s\n' "$inst" "$( [ "$inst" != "$run" ] && printf ' (%s)' "$(n_ 'reboot required')")"
+    if [ -n "$esp" ]; then
+        printf "$(n_ '  on the stick: %s%s\n')" "$esp" \
+            "$( [ "$esp" != "$inst" ] && printf ' (da allineare)')"
+    else
+        printf "$(n_ '  on the stick: not detected\n')"
+    fi
+}
+
+sync_boot() {
+    local inst esp
+    inst=$(newest_kernel); esp=$(esp_version)
+    if [ -z "$(esp_dev)" ]; then
+        warn "no $NIGHTOS_LABEL_SYS partition (booted from ISO?): kernel not copied to the stick"
+        return 0
+    fi
+    if [ "$esp" = "$inst" ] && [ "$FORCE" != yes ]; then
+        ok "kernel and initramfs on the stick already aligned ($inst)"
+        return 0
+    fi
+    banner "$(n_ 'Kernel, initramfs and boot')"
+    log "new kernel installed: $inst (on the stick: ${esp:-none})"
+    log "$(nf_ 'kernel and initramfs will be updated on partition %s' "$NIGHTOS_LABEL_SYS")"
+    log "$(n_ 'the current version stays selectable from the GRUB menu and with --rollback')"
+    if ! confirm "$(n_ 'Update the boot files on the stick?')"; then
+        warn "boot files not updated: the system keeps using kernel ${esp:-current}"
+        return 0
+    fi
+    nightos-boot-sync --kernel "$inst" --yes
+}
+
+# -------------------------------------------------------------- verifica finale
+final_check() {
+    banner "$(n_ 'Check')"
+    local bad=0
+    local audit
+    audit=$(dpkg_audit)
+    if [ -n "$audit" ]; then
+        fail "dpkg segnala pacchetti in stato incoerente"; bad=$((bad + 1))
+    else
+        ok "$(n_ 'package database consistent')"
+    fi
+    local sim
+    sim=$(apt-get -s -f install 2>/dev/null || true)
+    case "$sim" in
+        *"Inst "*|*"Remv "*|*"Conf "*) fail "$(n_ 'unresolved dependencies')"; bad=$((bad + 1)) ;;
+        *) ok "dipendenze risolte" ;;
+    esac
+    local sq=/run/nightos/medium/system/nightos.squashfs
+    if [ -r "$sq" ] && unsquashfs -l "$sq" >/dev/null 2>&1; then
+        ok "immagine Live leggibile ($(du -h "$sq" | cut -f1))"
+    else
+        warn "$(n_ 'Live image not accessible right now')"
+    fi
+    local inst; inst=$(newest_kernel)
+    if [ -f "/boot/vmlinuz-$inst" ]; then
+        ok "kernel installato: $inst"
+    else
+        fail "kernel installato mancante"; bad=$((bad + 1))
+    fi
+    if [ -r /boot/initrd.img-$inst ] && gzip -t "/boot/initrd.img-$inst" 2>/dev/null; then
+        # non usato da NightOS (l'initramfs del sistema Live e' un altro):
+        # un initrd Debian qui significa spazio sprecato in overlay/RAM
+        warn "Debian initramfs present (/boot/initrd.img-$inst): not used by NightOS"
+    fi
+    if [ -r /run/nightos/esp/boot/initrd.img ]; then
+        gzip -t /run/nightos/esp/boot/initrd.img 2>/dev/null \
+            && ok "$(n_ 'NightOS initramfs on the stick is valid')" \
+            || { fail "$(n_ 'invalid initramfs on the stick')"; bad=$((bad + 1)); }
+    fi
+    [ "$bad" -eq 0 ] || return 1
+}
+
+# -------------------------------------------------------------------- modalità
+do_check() {
+    version_info
+    banner "Stato"
+    persist_active && ok "persistence active ($(findmnt -no SOURCE "$PERSIST"))" \
+        || warn "$(n_ 'persistence not active: updates would be lost')"
+    kernel_status
+    if ! have_net; then
+        fail "$(n_ 'no Internet connection: cannot check for updates')"
+        exit 2
+    fi
+    ok "connessione a Internet disponibile"
+    if ! apt-get update -qq 2>/dev/null; then
+        fail "$(n_ 'apt-get update failed (unreachable repositories)')"
+        exit 2
+    fi
+    local n
+    n=$(upgradable_count)
+    if [ "$n" -eq 0 ]; then
+        ok "$(n_ 'no update available: the system is up to date')"
+        date -Is > "$STATE/last-check"
+        exit 0
+    fi
+    printf '\n%s'"$(nf_ 'Updates available: %s packages' "$n")"'%s\n' "$C_Y" "$C_N"
+    show_upgradable
+    local inst esp
+    inst=$(newest_kernel); esp=$(esp_version)
+    if [ "$inst" != "$(uname -r)" ]; then
+        nf_ '  new kernel to activate: %s\n' "$inst"
+    fi
+    if [ -n "$esp" ] && [ "$esp" != "$inst" ]; then
+        printf "$(n_ '  kernel/initramfs on the stick to align: %s\n')" "$esp"
+    fi
+    date -Is > "$STATE/last-check"
+    printf '\nper aggiornare: %s nightos-update\n' "$(printf 's%s' 'udo')"
+    exit 100
+}
+
+do_update() {
+    version_info
+    banner "Stato"
+    if persist_active; then
+        ok "persistence active ($(findmnt -no SOURCE "$PERSIST"))"
+    else
+        warn "$(n_ 'persistence NOT active: updates will be lost at reboot')"
+        confirm "Continuare comunque?" || { echo "$(n_ 'cancelled')"; exit 1; }
+    fi
+
+    local freesys
+    freesys=$(free_kb /)
+    if [ "$freesys" -lt 262144 ]; then
+        die "not enough space on the root filesystem (${freesys} KiB free, 256 MiB in RAM needed)"
+    fi
+    if persist_active; then
+        local freep
+        freep=$(free_kb "$PERSIST")
+        [ "$freep" -gt 204800 ] || warn "low space on the persistence ($((freep / 1024)) MiB)"
+    fi
+
+    # se un aggiornamento precedente e' stato interrotto (spegnimento, kill,
+    # batteria scarica) il database dei pacchetti va ripristinato prima di tutto.
+    local audit
+    audit=$(dpkg_audit)
+    if [ -n "$audit" ]; then
+        warn "$(n_ 'interrupted update detected: restoring the package database')"
+        dpkg --configure -a || true
+        DEBIAN_FRONTEND=noninteractive apt-get -y -f install || true
+        ok "$(n_ 'package database restored')"
+    fi
+
+    apt_cache_setup
+    apt_repo_check || exit 1
+
+    local n
+    n=$(upgradable_count)
+    if [ "$n" -eq 0 ]; then
+        ok "$(n_ 'no package update available')"
+    else
+        banner "Aggiornamenti disponibili: $n pacchetti"
+        show_upgradable
+        if [ "$DO_BACKUP" = yes ]; then
+            backup_state
+        fi
+        banner "$(n_ 'Installing updates')"
+        log "apt-get full-upgrade ($n pacchetti da aggiornare)"
+        if ! DEBIAN_FRONTEND=noninteractive apt-get -y \
+                -o Dpkg::Options::=--force-confold \
+                -o Dpkg::Options::=--force-confdef \
+                -o Acquire::Retries=3 "${APT_CACHE[@]}" full-upgrade; then
+            fail "$(n_ 'apt-get full-upgrade failed: attempting automatic recovery')"
+            dpkg --configure -a || true
+            DEBIAN_FRONTEND=noninteractive apt-get -y -f install || true
+            die "update interrupted: check $LOG and retry with nightos-update"
+        fi
+        ok "pacchetti aggiornati"
+        DEBIAN_FRONTEND=noninteractive apt-get -y autoremove >/dev/null 2>&1 || true
+        apt-get clean >/dev/null 2>&1 || true
+    fi
+
+    components_verify
+    sync_boot
+
+    if final_check; then
+        date -Is > "$STATE/last-update"
+        banner "Completato"
+        if [ "$(newest_kernel)" != "$(uname -r)" ]; then
+            printf "$(n_ '  %sreboot to use the new kernel%s\n')" "$C_Y" "$C_N"
+        fi
+        if persist_active; then
+            printf '  updates saved on the persistence (USB)\n'
+            printf '  to merge them into the Live image: %s nightos-update --rebuild\n' \
+                "$(printf 's%s' 'udo')"
+        fi
+        printf '  history: %s\n' "$LOG"
+    else
+        fail "$(n_ 'final check found problems: see above')"
+        exit 1
+    fi
+}
+
+do_rollback() {
+    version_info
+    banner "$(n_ 'Kernel and initramfs rollback')"
+    if [ -n "$(esp_dev)" ]; then
+        nightos-boot-sync --rollback || die "$(n_ 'boot rollback failed')"
+    else
+        die "no boot partition ($NIGHTOS_LABEL_SYS): rollback impossible (booted from ISO?)"
+    fi
+    local sq_backup
+    sq_backup=$(ls -1t "$PERSIST"/rollback/nightos.squashfs-* 2>/dev/null | head -1 || true)
+    if [ -n "$sq_backup" ] && [ "$FORCE" = yes ]; then
+        log "ripristino dell'immagine Live da $sq_backup"
+        local dev
+        dev=$(esp_dev)
+        [ -n "$dev" ] || die "$(n_ 'NIGHTOS-SYS partition not found')"
+        if [ "$dev" = "$(cat "$NIGHTOS_RUN/boot-device" 2>/dev/null || true)" ]; then
+            warn "$(n_ 'the previous Live image cannot be restored in place: the system is reading it')"
+            warn "$(n_ '  (the kernel does not release the blocks of the open file). Write the image')"
+            warn "$(n_ '  from another computer with scripts/write-usb.sh.')"
+        else
+            esp_mount "$dev" || die "mount di $dev fallito"
+            cp -f "$sq_backup" "$ESP_MNT/system/nightos.squashfs"
+            ( cd "$ESP_MNT/system" && sha256sum nightos.squashfs > nightos.squashfs.sha256 )
+            esp_umount
+            ok "immagine Live ripristinata"
+        fi
+    elif [ -n "$sq_backup" ]; then
+        warn "immagine Live precedente disponibile: $sq_backup (usa --rollback --force)"
+    fi
+    ok "$(n_ 'rollback completed: reboot to use the previous version')"
+}
+
+do_rebuild() {
+    version_info
+    banner "Ricostruzione dell'immagine Live (squashfs)"
+    # Il sistema in esecuzione legge il squashfs da QUESTO supporto: il kernel
+    # vfat non libera i cluster di un file aperto, quindi sostituirlo sul posto
+    # lascia la partizione piena e l'immagine troncata (sistema non avviabile:
+    # verificato). Per questo la sostituzione e' rifiutata a priori.
+    local rundev
+    # il dispositivo di avvio lo scrive l'initramfs in /run/nightos, non lo
+    # stato persistente in /var/lib/nightos: leggere il percorso sbagliato
+    # lasciava passare il rebuild sul supporto in uso (immagine troncata).
+    rundev=$(cat "$NIGHTOS_RUN/boot-device" 2>/dev/null || true)
+    if [ -n "$rundev" ] && [ "$rundev" = "$(esp_dev 2>/dev/null || true)" ]; then
+        fail "$(n_ 'the Live image cannot be replaced while the system runs from this medium:')"
+        fail "$(n_ '  the kernel keeps the blocks of the file it is reading and the partition')"
+        fail "$(n_ '  would stay full with a truncated image (the system would no longer boot).')"
+        fail "  Qui si aggiornano solo kernel e initramfs (nightos-update)."
+        die "$(n_ '  For a new image: scripts/write-usb.sh from another computer.')"
+    fi
+    persist_active || die "$(n_ 'rebuilding requires active persistence (space is needed for work and backup)')"
+    command -v mksquashfs >/dev/null || die "$(n_ 'mksquashfs not installed (squashfs-tools package)')"
+
+    local sysdev sysmnt workdir newsq freesys freep
+    sysdev=$(esp_dev)
+    [ -n "$sysdev" ] || die "$(n_ 'NIGHTOS-SYS partition not found (booted from ISO?)')"
+    workdir="$PERSIST/rebuild"
+    mkdir -p "$workdir" "$PERSIST/rollback"
+    newsq="$workdir/nightos-new.squashfs"
+    rm -f "$newsq"
+
+    freep=$(free_kb "$PERSIST")
+    if [ "$freep" -lt 2621440 ]; then
+        die "not enough space on the persistence: $((freep / 1024)) MiB free, 2560 MiB needed"
+    fi
+    if [ "$ASSUME" != yes ]; then
+        cat <<EOF
+
+$(n_ 'A new Live image will be built from the current system (updates included).')
+  - lavoro e backup in $PERSIST (circa 2 GB)
+  - l'immagine corrente resta in $PERSIST/rollback
+  $(nf_ '- the replacement on %s happens only after a check' "$sysdev")
+$(n_ 'The running system is not touched (it runs from the image mounted from the medium).')
+EOF
+        confirm "$(n_ 'Continue?')" || { echo "$(n_ 'cancelled')"; exit 1; }
+    fi
+
+    log "$(n_ 'building the new squashfs (may take a few minutes)')"
+    mksquashfs / "$newsq" -noappend -comp zstd -no-progress \
+        -e proc sys dev run tmp home var/cache var/tmp var/log/apt \
+        >/dev/null 2>&1 || die "$(n_ 'mksquashfs failed')"
+    [ -s "$newsq" ] || die "$(n_ 'empty squashfs')"
+    unsquashfs -l "$newsq" >/dev/null 2>&1 || die "$(n_ 'new squashfs not readable')"
+    ok "nuovo squashfs: $(du -h "$newsq" | cut -f1), $(unsquashfs -l "$newsq" | wc -l) elementi"
+
+    esp_mount "$sysdev" || die "mount di $sysdev fallito"
+    sysmnt=$ESP_MNT
+    local oldsq="$sysmnt/system/nightos.squashfs" stamp backup
+    stamp=$(date +%Y%m%d-%H%M%S)
+    backup="$PERSIST/rollback/nightos.squashfs-$stamp"
+    log "backup dell'immagine corrente in $backup"
+    if [ -r "$oldsq" ]; then
+        cp -f "$oldsq" "$backup" || die "backup dell'immagine corrente fallito"
+        sha256sum "$backup" > "$backup.sha256"
+    fi
+    log "sostituzione dell'immagine su $sysdev"
+    rm -f "$sysmnt/system/nightos.squashfs"
+    if ! cp -f "$newsq" "$sysmnt/system/nightos.squashfs"; then
+        warn "copia fallita: ripristino l'immagine precedente"
+        if [ -r "$backup" ]; then cp -f "$backup" "$sysmnt/system/nightos.squashfs"; fi
+        esp_umount; die "$(n_ 'replacement failed (previous image restored)')"
+    fi
+    ( cd "$sysmnt/system" && sha256sum nightos.squashfs > nightos.squashfs.sha256 )
+    {
+        echo "$(n_ 'NightOS - Live system')"
+        echo "build: $(date -Is)"
+        echo "suite: trixie (Debian 13)"
+        echo "kernel: $(newest_kernel)"
+        echo "squashfs: $(stat -c %s "$sysmnt/system/nightos.squashfs") byte"
+        echo "aggiornato da: $(cat /run/nightos/boot-device 2>/dev/null)"
+    } > "$sysmnt/system/BUILD-INFO.txt"
+    sync
+    ( cd "$sysmnt/system" && sha256sum -c nightos.squashfs.sha256 ) || {
+        esp_umount; die "$(n_ 'checksum of the new image is not valid')"
+    }
+    esp_umount
+    rm -f "$newsq"
+    ok "immagine Live aggiornata"
+    ok "versione precedente: $backup"
+    printf "$(n_ '\nreboot to use the new image. to go back:\n  %s nightos-update --rollback --force\n')" \
+        "$(printf 's%s' 'udo')"
+    date -Is > "$STATE/last-update"
+}
+
+case "$MODE" in
+    check) do_check ;;
+    update) do_update ;;
+    rollback) do_rollback ;;
+    rebuild) do_rebuild ;;
+    repair) components_repair ;;
+esac

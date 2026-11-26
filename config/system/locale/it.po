@@ -1,0 +1,1445 @@
+msgid ""
+msgstr ""
+"Project-Id-Version: NightOS 1.0\n"
+"Language: it\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+msgid "ERROR: nightos-common.sh library not found"
+msgstr "ERRORE: libreria nightos-common.sh non trovata"
+
+msgid "ERROR: --dest requires a path"
+msgstr "ERRORE: --dest richiede un percorso"
+
+msgid "ERROR: destination already given"
+msgstr "ERRORE: destinazione gia' indicata"
+
+msgid "ERROR: persistence is not active"
+msgstr "ERRORE: persistenza non attiva"
+
+msgid "ERROR: persistent layer missing"
+msgstr "ERRORE: strato persistente assente"
+
+msgid "ERROR: not enough space in %s: %d MiB free, %d MiB estimated\\n"
+msgstr "ERRORE: spazio insufficiente in %s: %d MiB liberi, stimati %d MiB\\n"
+
+msgid "data to save: %d MiB - free space: %d MiB\\n"
+msgstr "dati da salvare: %d MiB - spazio libero: %d MiB\\n"
+
+msgid "ERROR: tar failed: no valid backup created"
+msgstr "ERRORE: tar non riuscito: nessun backup valido creato"
+
+msgid "ERROR: empty archive"
+msgstr "ERRORE: archivio vuoto"
+
+msgid "verifying the archive..."
+msgstr "verifica dell'archivio..."
+
+msgid "ERROR: archive not readable: backup discarded"
+msgstr "ERRORE: archivio non leggibile: backup scartato"
+
+msgid "=== NightOS - boot report ==="
+msgstr "=== NightOS - report di avvio ==="
+
+msgid "--- cmdline ---"
+msgstr "--- cmdline ---"
+
+msgid "--- boot mode ---"
+msgstr "--- boot mode ---"
+
+msgid "--- boot device ---"
+msgstr "--- boot device ---"
+
+msgid "--- initramfs log ---"
+msgstr "--- log initramfs ---"
+
+msgid "--- mount ---"
+msgstr "--- mount ---"
+
+msgid "--- lsblk ---"
+msgstr "--- lsblk ---"
+
+msgid "--- memory ---"
+msgstr "--- memoria ---"
+
+msgid "--- kernel ---"
+msgstr "--- kernel ---"
+
+msgid "--- dmesg (errors) ---"
+msgstr "--- dmesg (errori) ---"
+
+msgid "--- failed systemd units ---"
+msgstr "--- systemd units fallite ---"
+
+msgid "--- network ---"
+msgstr "--- rete ---"
+
+msgid "--- pci ---"
+msgstr "--- pci ---"
+
+msgid "--- usb ---"
+msgstr "--- usb ---"
+
+msgid "--- input (keyboard/mouse) ---"
+msgstr "--- input (tastiera/mouse) ---"
+
+msgid "--- firmware (errors) ---"
+msgstr "--- firmware (errori) ---"
+
+msgid "--- network drivers in use ---"
+msgstr "--- driver di rete in uso ---"
+
+msgid "  %-12s driver=%-14s state=%s\\n"
+msgstr "  %-12s driver=%-14s stato=%s\\n"
+
+msgid "\\033[1;31m[boot] ERROR:\\033[0m %s\\n"
+msgstr "\\033[1;31m[avvio] ERRORE:\\033[0m %s\\n"
+
+msgid "\\033[1;36m[boot]\\033[0m %s\\n"
+msgstr "\\033[1;36m[avvio]\\033[0m %s\\n"
+
+msgid "\\033[1;33m[boot]\\033[0m %s\\n"
+msgstr "\\033[1;33m[avvio]\\033[0m %s\\n"
+
+msgid "blkid not available"
+msgstr "blkid non disponibile"
+
+msgid "restoring the previous kernel and initramfs"
+msgstr "ripristino della versione precedente di kernel e initramfs"
+
+msgid "reboot to use the previous version"
+msgstr "riavvia per usare la versione precedente"
+
+msgid "Update the boot files on %s? [Y/n] "
+msgstr "Aggiornare i file di avvio su %s? [S/n] "
+
+msgid "cancelled"
+msgstr "annullato"
+
+msgid "kernel copy failed"
+msgstr "copia del kernel non riuscita"
+
+msgid "initramfs copy failed"
+msgstr "copia dell'initramfs non riuscita"
+
+msgid "kernel copy is not intact: boot files left unchanged"
+msgstr "copia del kernel non integra: file di avvio lasciati invariati"
+
+msgid "initramfs copy is not intact: boot files left unchanged"
+msgstr "copia dell'initramfs non integra: file di avvio lasciati invariati"
+
+msgid "copied initramfs is not valid: boot files unchanged"
+msgstr "initramfs copiato non valido: file di avvio invariati"
+
+msgid "kernel replacement failed"
+msgstr "sostituzione del kernel non riuscita"
+
+msgid "initramfs replacement failed"
+msgstr "sostituzione dell'initramfs non riuscita"
+
+msgid "initramfs in use is not valid"
+msgstr "initramfs in uso non valido"
+
+msgid "previous version kept in /boot/vmlinuz.prev: restore it with"
+msgstr "versione precedente conservata in /boot/vmlinuz.prev: si ripristina con"
+
+msgid "  sudo nightos-update --rollback   (the GRUB menu keeps two entries)"
+msgstr "  sudo nightos-update --rollback   (il menu GRUB resta a due voci)"
+
+msgid "ERROR: --export requires a file"
+msgstr "ERRORE: --export richiede un file"
+
+msgid "NightOS doctor - %s\\n"
+msgstr "NightOS doctor - %s\\n"
+
+msgid "/etc/nightos-release missing: system identity cannot be verified"
+msgstr "/etc/nightos-release assente: identita' del sistema non verificabile"
+
+msgid "component manifest missing (nightos-update --check unavailable)"
+msgstr "manifest dei componenti assente (nightos-update --check non disponibile)"
+
+msgid "persistence usage cannot be determined"
+msgstr "uso della persistenza non determinabile"
+
+msgid "growth pending: reboot to complete it"
+msgstr "espansione in attesa: riavviare per completarla"
+
+msgid "persistence not mounted: changes will be lost at shutdown"
+msgstr "persistenza non montata: le modifiche andranno perse allo spegnimento"
+
+msgid "the USB stick can be removed (no filesystem depends on it)"
+msgstr "il supporto USB puo' essere rimosso (nessun filesystem dipende da esso)"
+
+msgid "do NOT remove the USB stick: persistence or the system is using it"
+msgstr "NON rimuovere il supporto USB: la persistenza o il sistema lo usano"
+
+msgid "  total RAM %d MiB, available %d MiB\\n"
+msgstr "  RAM totale %d MiB, disponibile %d MiB\\n"
+
+msgid "  root (%s): %s free, %s%% used\\n"
+msgstr "  root (%s): %s liberi, %s%% usati\\n"
+
+msgid "writable overlay with headroom"
+msgstr "overlay scrivibile con margine"
+
+msgid "no firmware errors in the kernel log"
+msgstr "nessun errore di firmware nel log del kernel"
+
+msgid "no network interface with IPv4"
+msgstr "nessuna interfaccia di rete con IPv4"
+
+msgid "default route present"
+msgstr "route predefinita presente"
+
+msgid "default route missing"
+msgstr "route predefinita assente"
+
+msgid "NetworkManager running"
+msgstr "NetworkManager attivo"
+
+msgid "NetworkManager not running"
+msgstr "NetworkManager non attivo"
+
+msgid "nftables firewall not loaded (verification needs root: sudo nft list tables)\n"
+msgstr "firewall nftables non caricato (richiede root per la verifica: sudo nft list tables)\n"
+
+msgid "boot log not available"
+msgstr "log di avvio non disponibile"
+
+msgid "\\n== Summary ==\\n"
+msgstr "\\n== Riepilogo ==\\n"
+
+msgid "  PASS=%d  WARNINGS=%d  ERRORS=%d\\n"
+msgstr "  PASS=%d  AVVISI=%d  ERRORI=%d\\n"
+
+msgid "  report exported to %s\\n"
+msgstr "  report esportato in %s\\n"
+
+msgid "  fix the errors before considering the system reliable\\n"
+msgstr "  correggere gli errori prima di considerare il sistema affidabile\\n"
+
+msgid "NightOS GPU - %s\\n"
+msgstr "NightOS GPU - %s\\n"
+
+msgid "  hardware acceleration active (driver %s).\\n"
+msgstr "  accelerazione hardware attiva (driver %s).\\n"
+
+msgid "  software rendering: no driver accelerates drawing.\\n"
+msgstr "  rendering software: nessun driver che acceleri il disegno.\\n"
+
+msgid "  normal without a dedicated GPU or inside a virtual machine; with a real GPU\\n\n"
+msgstr "  normale senza GPU dedicata o in macchina virtuale; con una GPU reale\\n\n"
+
+msgid "  check driver and firmware with: sudo nightos-doctor\\n"
+msgstr "  verificare driver e firmware con: sudo nightos-doctor\\n"
+
+msgid "  no KMS driver loaded: the X server uses the basic framebuffer.\\n"
+msgstr "  nessun driver KMS caricato: il server X usa il framebuffer di base.\\n"
+
+msgid "  check the card driver with: sudo nightos-doctor\\n"
+msgstr "  controllare il driver della scheda con: sudo nightos-doctor\\n"
+
+msgid "  state cannot be determined without an active graphical session.\\n"
+msgstr "  stato non determinabile senza una sessione grafica attiva.\\n"
+
+msgid "  run the command from the desktop, or: nightos-gpu --short\\n"
+msgstr "  eseguire il comando dal desktop, oppure: nightos-gpu --short\\n"
+
+msgid "NightOS hw-report - %s\\n"
+msgstr "NightOS hw-report - %s\\n"
+
+msgid "state"
+msgstr "stato"
+
+msgid "not running"
+msgstr "non attivo"
+
+msgid "System"
+msgstr "Sistema"
+
+msgid "  host:      %s\\n"
+msgstr "  host:      %s\\n"
+
+msgid "  kernel:    %s\\n"
+msgstr "  kernel:    %s\\n"
+
+msgid "  date/time: %s\\n"
+msgstr "  data/ora:  %s\\n"
+
+msgid "  uptime:    %s\\n"
+msgstr "  uptime:    %s\\n"
+
+msgid "Memory"
+msgstr "Memoria"
+
+msgid "  %sWARNING: the root seems to sit on a physical device%s\\n"
+msgstr "  %sATTENZIONE: il root sembra poggiare su un dispositivo fisico%s\\n"
+
+msgid "  %sOK: the root does not depend on a physical device%s\\n"
+msgstr "  %sOK: il root non dipende da un dispositivo fisico%s\\n"
+
+msgid "Live system in RAM"
+msgstr "Sistema Live in RAM"
+
+msgid "  (no nightos mount visible)"
+msgstr "  (nessun mount nightos visibile)"
+
+msgid "Persistence"
+msgstr "Persistenza"
+
+msgid "  %sactive%s on %s\\n"
+msgstr "  %sattiva%s su %s\\n"
+
+msgid "  %snot active (temporary mode: data does not survive a reboot)%s\\n"
+msgstr "  %snon attiva (modalita temporanea: i dati non sopravvivono al riavvio)%s\\n"
+
+msgid "Network"
+msgstr "Rete"
+
+msgid "  %-12s state=%-8s addresses=%s\\n"
+msgstr "  %-12s stato=%-8s indirizzi=%s\\n"
+
+msgid "  default route: %s\\n"
+msgstr "  default route: %s\\n"
+
+msgid "  DNS: %s\\n"
+msgstr "  DNS: %s\\n"
+
+msgid "Desktop"
+msgstr "Desktop"
+
+msgid "  %sXFCE running%s (pid %s)\\n"
+msgstr "  %sXFCE attivo%s (pid %s)\\n"
+
+msgid "  %sXFCE not running%s\\n"
+msgstr "  %sXFCE non attivo%s\\n"
+
+msgid "  session: %s\\n"
+msgstr "  sessione: %s\\n"
+
+msgid "  display : %s\\n"
+msgstr "  display : %s\\n"
+
+msgid "busybox not installed"
+msgstr "busybox non installato"
+
+msgid "ERROR: blkid not copied into the initramfs"
+msgstr "ERRORE: blkid non copiato nell'initramfs"
+
+msgid "  lspci not available"
+msgstr "  lspci non disponibile"
+
+msgid "Driver in use per interface"
+msgstr "Driver in uso per interfaccia"
+
+msgid "  %sHint: add the matching firmware package (firmware-*).%s\\n"
+msgstr "  %sSuggerimento: aggiungere il pacchetto firmware corrispondente (firmware-*).%s\\n"
+
+msgid "  %sno recent firmware loading error%s\\n"
+msgstr "  %snessun errore di caricamento firmware recente%s\\n"
+
+msgid "  rfkill not installed"
+msgstr "  rfkill non installato"
+
+msgid "NetworkManager status"
+msgstr "Stato NetworkManager"
+
+msgid "  %sNetworkManager running%s\\n"
+msgstr "  %sNetworkManager attivo%s\\n"
+
+msgid "  %sNetworkManager NOT running (sudo systemctl start NetworkManager)%s\\n\n"
+msgstr "  %sNetworkManager NON attivo (sudo systemctl start NetworkManager)%s\\n\n"
+
+msgid "  nmcli not available"
+msgstr "  nmcli non disponibile"
+
+msgid "  %snot found%s: the system is running in temporary mode.\\n"
+msgstr "  %snon trovata%s: il sistema sta lavorando in modalita temporanea.\\n"
+
+msgid "  To create it: sudo nightos-persist format /dev/sdXN  (destructive operation)\n"
+msgstr "  Per crearla: sudo nightos-persist format /dev/sdXN  (operazione distruttiva)\n"
+
+msgid "  state      : %smounted%s on %s\\n"
+msgstr "  stato      : %smontata%s su %s\\n"
+
+msgid "  state      : %snot mounted%s (booted without persistence?)\\n"
+msgstr "  stato      : %snon montata%s (avvio senza persistenza?)\\n"
+
+msgid "mount failed"
+msgstr "mount fallito"
+
+msgid "usage: nightos-persist format /dev/sdXN (partition of a USB stick)"
+msgstr "uso: nightos-persist format /dev/sdXN (partizione di una chiavetta USB)"
+
+msgid "Type exactly FORMATTA to continue: "
+msgstr "Scrivi esattamente FORMATTA per continuare: "
+
+msgid "mkfs.ext4 failed"
+msgstr "mkfs.ext4 non riuscito"
+
+msgid "usage: nightos-persist [status|init [dev]|format /dev/sdXN]"
+msgstr "uso: nightos-persist [status|init [dev]|format /dev/sdXN]"
+
+msgid "ERROR: one archive at a time"
+msgstr "ERRORE: un solo archivio per volta"
+
+msgid "ERROR: persistence not active: mount the partition"
+msgstr "ERRORE: persistenza non attiva: montare la partizione"
+
+msgid "verifying the checksum..."
+msgstr "verifica del checksum..."
+
+msgid "ERROR: checksum mismatch: archive damaged"
+msgstr "ERRORE: checksum non corrispondente: archivio danneggiato"
+
+msgid "WARNING: no .sha256 file next to the archive"
+msgstr "ATTENZIONE: nessun file .sha256 accanto all'archivio"
+
+msgid "reading the file list..."
+msgstr "lettura dell'elenco dei file..."
+
+msgid "ERROR: archive unreadable (format or corruption):"
+msgstr "ERRORE: archivio illeggibile (formato o corruzione):"
+
+msgid "ERROR: unsafe archive: restore cancelled"
+msgstr "ERRORE: archivio non sicuro: ripristino annullato"
+
+msgid "DRY RUN: no file was written."
+msgstr "SIMULAZIONE: nessun file e' stato scritto."
+
+msgid "Type RESTORE to continue: "
+msgstr "Scrivi RESTORE per continuare: "
+
+msgid "completed. Reboot to use the restored data."
+msgstr "completato. Riavviare per usare i dati ripristinati."
+
+msgid "Flushing filesystems..."
+msgstr "Sincronizzazione filesystem in corso..."
+
+msgid "%sData synced%s to %s (free space: %s)\\n"
+msgstr "%sDati sincronizzati%s su %s (spazio libero: %s)\\n"
+
+msgid "Persistent content:"
+msgstr "Contenuto persistente:"
+
+msgid "The system can now be shut down safely."
+msgstr "E' ora possibile spegnere il sistema in sicurezza."
+
+msgid "%sTemporary mode%s: the persistent partition is not mounted.\\n"
+msgstr "%sModalita temporanea%s: la partizione persistente non e%s montata.\\n"
+
+msgid "Files created in this session will be lost at shutdown."
+msgstr "I file creati in questa sessione andranno persi allo spegnimento."
+
+msgid "Creating persistence requires a PARTITION of a USB stick:"
+msgstr "Per creare la persistenza serve la PARTIZIONE di una chiavetta USB:"
+
+msgid "  sudo nightos-persist format /dev/sdXN   # ERASES the data on that partition\n"
+msgstr "  sudo nightos-persist format /dev/sdXN   # CANCELLA i dati di quella partizione\n"
+
+msgid "or rewrite the medium with the NightOS image (automatic setup)."
+msgstr "oppure riscrivere il supporto con l'immagine NightOS (setup automatico)."
+
+msgid "  failed tests point to a real defect: fix it before using the system\\n\n"
+msgstr "  i test falliti indicano un difetto reale: correggerlo prima di usare il sistema\\n\n"
+
+msgid "NightOS - storage"
+msgstr "NightOS - spazio"
+
+msgid "Stick partitions"
+msgstr "Partizioni della chiavetta"
+
+msgid "\\n  system (boot + Live image): %s\\n"
+msgstr "\\n  sistema (avvio + immagine Live): %s\\n"
+
+msgid "  data     (persistence)        : %s  (%s%% of the stick)\\n"
+msgstr "  dati     (persistenza)        : %s  (%s%% della chiavetta)\\n"
+
+msgid "not booted from a stick (ISO or special mode): medium size unavailable"
+msgstr "avvio non da chiavetta (ISO o modalita' speciale): dimensioni del supporto non disponibili"
+
+msgid "Usable space"
+msgstr "Spazio utilizzabile"
+
+msgid "  data (persist.) : %s used of %s (%s%%), %s free\\n"
+msgstr "  dati (persist.) : usati %s di %s (%s%%), liberi %s\\n"
+
+msgid "  system changes (overlay): %s\\n"
+msgstr "  modifiche al sistema (overlay): %s\\n"
+
+msgid "persistence not active: changes are not saved"
+msgstr "persistenza non attiva: le modifiche non vengono salvate"
+
+msgid "Space used by cache and temporary files"
+msgstr "Spazio occupato da cache e file temporanei"
+
+msgid "  nightos-storage --dirs /home   largest directories\\n"
+msgstr "  nightos-storage --dirs /home   directory piu' grandi\\n"
+
+msgid "  %s nightos-storage --grow      give the unused space to the data partition\\n\n"
+msgstr "  %s nightos-storage --grow      assegna ai dati lo spazio non usato\\n\n"
+
+msgid "Cleanup"
+msgstr "Pulizia"
+
+msgid "cleanup completed"
+msgstr "pulizia completata"
+
+msgid "System changes (overlay) - first 10 paths"
+msgstr "Modifiche al sistema (overlay) - primi 10 percorsi"
+
+msgid "persistence is not active: boot from the stick (not in temporary mode)"
+msgstr "la persistenza non e' attiva: avvia dalla chiavetta (non in modalita' temporanea)"
+
+msgid "NIGHTOS-PERSIST partition not found"
+msgstr "partizione NIGHTOS-PERSIST non trovata"
+
+msgid "unknown boot disk: operation cancelled"
+msgstr "disco di avvio sconosciuto: operazione annullata"
+
+msgid "persistence is not on the boot disk: operation cancelled"
+msgstr "la persistenza non e' sul disco di avvio: operazione annullata"
+
+msgid "Persistent partition growth"
+msgstr "Espansione della persistenza"
+
+msgid "  data partition   : %s (%s)\\n"
+msgstr "  partizione dati  : %s (%s)\\n"
+
+msgid "  unused space     : %s\\n"
+msgstr "  spazio non usato : %s\\n"
+
+msgid "persistence already uses the whole stick"
+msgstr "la persistenza occupa gia' tutta la chiavetta"
+
+msgid "To confirm type exactly: CRESCI : "
+msgstr "Per confermare scrivi esattamente: CRESCI : "
+
+msgid "cancelled by the user"
+msgstr "annullato dall'utente"
+
+msgid "mktemp not available"
+msgstr "mktemp non disponibile"
+
+msgid "reading the partition table failed"
+msgstr "lettura della tabella fallita"
+
+msgid "writing the partition table failed"
+msgstr "scrittura della tabella fallita"
+
+msgid "the filesystem will be grown automatically at the next boot"
+msgstr "il filesystem verra' allargato automaticamente al prossimo avvio"
+
+msgid "\\nreboot to complete: %s reboot\\n"
+msgstr "\\nriavvia per completare: %s reboot\\n"
+
+msgid "%s  ERROR%s %s\\n"
+msgstr "%s  ERRORE%s %s\\n"
+
+msgid "  run: %s nightos-update %s\\n"
+msgstr "  esegui: %s nightos-update %s\\n"
+
+msgid "persistence not active: no backup possible"
+msgstr "persistenza non attiva: nessun backup possibile"
+
+msgid "  diagnosis: nightos-netcheck\\n  the repositories are unreachable: update cancelled\\n\n"
+msgstr "  diagnosi: nightos-netcheck\\n  i repository non sono raggiungibili: aggiornamento annullato\\n\n"
+
+msgid "a repository with 'trusted=yes' is present (signature not verified)"
+msgstr "presente un repository con 'trusted=yes' (firma non verificata)"
+
+msgid "  on the stick: %s%s\\n"
+msgstr "  sulla chiavetta: %s%s\\n"
+
+msgid "  on the stick: not detected\\n"
+msgstr "  sulla chiavetta: non rilevata\\n"
+
+msgid "the current version stays selectable from the GRUB menu and with --rollback\n"
+msgstr "la versione attuale resta selezionabile dal menu GRUB e con --rollback\n"
+
+msgid "package database consistent"
+msgstr "database dei pacchetti coerente"
+
+msgid "Live image not accessible right now"
+msgstr "immagine Live non accessibile in questo momento"
+
+msgid "NightOS initramfs on the stick is valid"
+msgstr "initramfs NightOS sulla chiavetta valido"
+
+msgid "persistence not active: updates would be lost"
+msgstr "persistenza non attiva: gli aggiornamenti andrebbero persi"
+
+msgid "no update available: the system is up to date"
+msgstr "nessun aggiornamento disponibile: il sistema è aggiornato"
+
+msgid "  kernel/initramfs on the stick to align: %s\\n"
+msgstr "  kernel/initramfs sulla chiavetta da allineare: %s\\n"
+
+msgid "persistence NOT active: updates will be lost at reboot"
+msgstr "persistenza NON attiva: gli aggiornamenti saranno persi al riavvio"
+
+msgid "interrupted update detected: restoring the package database"
+msgstr "rilevato un aggiornamento interrotto: ripristino del database dei pacchetti"
+
+msgid "package database restored"
+msgstr "database dei pacchetti ripristinato"
+
+msgid "no package update available"
+msgstr "nessun aggiornamento dei pacchetti disponibile"
+
+msgid "  %sreboot to use the new kernel%s\\n"
+msgstr "  %sriavvia per usare il nuovo kernel%s\\n"
+
+msgid "boot rollback failed"
+msgstr "rollback del boot non riuscito"
+
+msgid "NIGHTOS-SYS partition not found"
+msgstr "partizione NIGHTOS-SYS non trovata"
+
+msgid "the previous Live image cannot be restored in place: the system is reading it\n"
+msgstr "immagine Live precedente non ripristinabile sul posto: il sistema la sta leggendo\n"
+
+msgid "  (the kernel does not release the blocks of the open file). Write the image\n"
+msgstr "  (il kernel non libera i blocchi del file aperto). Scrivere l'immagine\n"
+
+msgid "  from another computer with scripts/write-usb.sh."
+msgstr "  da un altro computer con scripts/write-usb.sh."
+
+msgid "rollback completed: reboot to use the previous version"
+msgstr "rollback completato: riavvia per usare la versione precedente"
+
+msgid "  For a new image: scripts/write-usb.sh from another computer."
+msgstr "  Per una nuova immagine: scripts/write-usb.sh da un altro computer."
+
+msgid "rebuilding requires active persistence (space is needed for work and backup)\n"
+msgstr "la ricostruzione richiede la persistenza attiva (serve spazio per lavoro e backup)\n"
+
+msgid "mksquashfs not installed (squashfs-tools package)"
+msgstr "mksquashfs non installato (pacchetto squashfs-tools)"
+
+msgid "NIGHTOS-SYS partition not found (booted from ISO?)"
+msgstr "partizione NIGHTOS-SYS non trovata (avvio da ISO?)"
+
+msgid "building the new squashfs (may take a few minutes)"
+msgstr "creazione del nuovo squashfs (può richiedere alcuni minuti)"
+
+msgid "new squashfs not readable"
+msgstr "nuovo squashfs non leggibile"
+
+msgid "replacement failed (previous image restored)"
+msgstr "sostituzione non riuscita (immagine precedente ripristinata)"
+
+msgid "NightOS - Live system"
+msgstr "NightOS - sistema Live"
+
+msgid "checksum of the new image is not valid"
+msgstr "checksum della nuova immagine non valido"
+
+msgid "\\nreboot to use the new image. to go back:\\n  %s nightos-update --rollback --force\\n\n"
+msgstr "\\nriavvia per usare la nuova immagine. per tornare indietro:\\n  %s nightos-update --rollback --force\\n\n"
+
+msgid "  product version   : %s\\n"
+msgstr "  versione prodotto : %s\\n"
+
+msgid "  base              : %s\\n"
+msgstr "  base              : %s\\n"
+
+msgid "  build date        : %s\\n"
+msgstr "  data di build     : %s\\n"
+
+msgid "  distribution      : %s\\n"
+msgstr "  distribuzione     : %s\\n"
+
+msgid "Kernel"
+msgstr "Kernel"
+
+msgid "  running           : %s\\n"
+msgstr "  in esecuzione     : %s\\n"
+
+msgid "  installed         : %s\\n"
+msgstr "  installato        : %s\\n"
+
+msgid "  %snew kernel installed: reboot (or run nightos-update) to use it%s\\n"
+msgstr "  %snuovo kernel installato: riavvia (o esegui nightos-update) per usarlo%s\\n"
+
+msgid "  on the stick      : %s\\n"
+msgstr "  sulla chiavetta   : %s\\n"
+
+msgid "  Live image        : %s\\n"
+msgstr "  immagine Live     : %s\\n"
+
+msgid "Boot"
+msgstr "Avvio"
+
+msgid "  mode              : %s\\n"
+msgstr "  modalita          : %s\\n"
+
+msgid "  device            : %s\\n"
+msgstr "  dispositivo       : %s\\n"
+
+msgid "  image build       : %s\\n"
+msgstr "  build immagine    : %s\\n"
+
+msgid "  %snot active%s (temporary mode)\\n"
+msgstr "  %snon attiva%s (modalita temporanea)\\n"
+
+msgid "Updates"
+msgstr "Aggiornamenti"
+
+msgid "  last update          : %s\\n"
+msgstr "  ultimo aggiornamento : %s\\n"
+
+msgid "  last update          : never run\\n"
+msgstr "  ultimo aggiornamento : mai eseguito\\n"
+
+msgid "  last check           : %s\\n"
+msgstr "  ultimo controllo     : %s\\n"
+
+msgid "  command              : sudo nightos-update  (--check to only verify)\\n\n"
+msgstr "  comando              : sudo nightos-update  (--check per sole verifiche)\\n\n"
+
+msgid "running kernel modules present"
+msgstr "moduli del kernel in esecuzione presenti"
+
+msgid "Component integrity"
+msgstr "Integrita' dei componenti"
+
+msgid "Medium and partitions"
+msgstr "Supporto e partizioni"
+
+msgid "Boot errors"
+msgstr "Errori del boot"
+
+msgid "not determined"
+msgstr "non determinato"
+
+msgid "no KMS driver"
+msgstr "nessun driver KMS"
+
+msgid "Restoring NightOS components"
+msgstr "Ripristino dei componenti NightOS"
+
+msgid "no Internet connection"
+msgstr "nessuna connessione a Internet"
+
+msgid "apt-get update failed (unreachable repositories or invalid signature)"
+msgstr "apt-get update fallito (repository non raggiungibili o firma non valida)"
+
+msgid "no package index available"
+msgstr "nessun indice dei pacchetti disponibile"
+
+msgid "Update the boot files on the stick?"
+msgstr "Aggiornare i file di avvio sulla chiavetta?"
+
+msgid "Check"
+msgstr "Verifica"
+
+msgid "unresolved dependencies"
+msgstr "dipendenze non risolte"
+
+msgid "invalid initramfs on the stick"
+msgstr "initramfs sulla chiavetta non valido"
+
+msgid "no Internet connection: cannot check for updates"
+msgstr "nessuna connessione a Internet: impossibile controllare gli aggiornamenti"
+
+msgid "apt-get update failed (unreachable repositories)"
+msgstr "apt-get update fallito (repository non raggiungibili)"
+
+msgid "final check found problems: see above"
+msgstr "verifica finale con problemi: vedi sopra"
+
+msgid "Kernel and initramfs rollback"
+msgstr "Rollback del kernel e dell'initramfs"
+
+msgid "the Live image cannot be replaced while the system runs from this medium:"
+msgstr "l'immagine Live non si puo' sostituire mentre il sistema gira da questo supporto:"
+
+msgid "  the kernel keeps the blocks of the file it is reading and the partition"
+msgstr "  il kernel non libera i blocchi del file che sta leggendo e la partizione"
+
+msgid "  would stay full with a truncated image (the system would no longer boot)."
+msgstr "  resterebbe piena con un'immagine troncata (il sistema non si avvierebbe piu')."
+
+msgid "mksquashfs failed"
+msgstr "mksquashfs fallito"
+
+msgid "empty squashfs"
+msgstr "squashfs vuoto"
+
+msgid "Continue?"
+msgstr "Continuare?"
+
+msgid "cancelled: nothing changed"
+msgstr "annullato: nessuna modifica"
+
+msgid "the file does not exist: use devtmpfs + mdev/udev"
+msgstr "il file non esiste: usare devtmpfs + mdev/udev"
+
+msgid "initramfs: no write to /proc/sys/kernel/hotplug"
+msgstr "initramfs: nessuna scrittura in /proc/sys/kernel/hotplug"
+
+msgid "running kernel modules present ($(uname -r))"
+msgstr "moduli del kernel in esecuzione presenti ($(uname -r))"
+
+msgid "/lib/modules/$(uname -r) missing"
+msgstr "/lib/modules/$(uname -r) assente"
+
+msgid "writable persistence with free space"
+msgstr "persistenza scrivibile con spazio"
+
+msgid "writable persistence with free space ($((avail / 1024)) MiB free)"
+msgstr "persistenza scrivibile con spazio ($((avail / 1024)) MiB liberi)"
+
+msgid "removal of the medium reported as unsafe with USB persistence"
+msgstr "rimozione del supporto dichiarata non sicura con persistenza USB"
+
+msgid "persistence not active"
+msgstr "persistenza non attiva"
+
+msgid "persistence on a non-USB device"
+msgstr "persistenza su dispositivo non USB"
+
+msgid "no desktop launcher points to a missing program"
+msgstr "nessun collegamento del desktop verso programmi assenti"
+
+msgid "missing program:$dead"
+msgstr "senza programma:$dead"
+
+msgid "XFCE shutdown guard installed (one request at a time)"
+msgstr "guardia di spegnimento XFCE installata (una richiesta alla volta)"
+
+msgid "no orphan LibreWolf profile lock"
+msgstr "nessun lock di profilo LibreWolf orfano"
+
+msgid "$orphans lock without a process"
+msgstr "$orphans lock senza processo"
+
+msgid "LibreWolf start with lock handling"
+msgstr "avvio di LibreWolf con gestione dei lock"
+
+msgid "no systemd unit in failed state"
+msgstr "nessuna unita' systemd in stato failed"
+
+msgid "free space in the writable layer ($((root_avail / 1024)) MiB)"
+msgstr "spazio libero nello strato scrivibile ($((root_avail / 1024)) MiB)"
+
+msgid "free space in the writable layer"
+msgstr "spazio libero nello strato scrivibile"
+
+msgid "nftables firewall"
+msgstr "firewall nftables"
+
+msgid "nft not installed"
+msgstr "nft non installato"
+
+msgid "usage: nightos-backup [--dest DIR] [--no-verify] [--keep N]"
+msgstr "uso: nightos-backup [--dest DIR] [--no-verify] [--keep N]"
+
+msgid "usage: nightos-restore <archive.tar.zst> [--dry-run] [--yes] [--force]"
+msgstr "uso: nightos-restore <archivio.tar.zst> [--dry-run] [--yes] [--force]"
+
+msgid "ERROR: the system is using the persistent layer."
+msgstr "ERRORE: il sistema sta usando lo strato persistente."
+
+msgid "next boot. No file is moved or deleted; data stays where it is."
+msgstr "riavvio. Nessun file viene spostato o cancellato; i dati restano dove sono."
+
+msgid "A new Live image will be built from the current system (updates included)."
+msgstr "Verrà creata una nuova immagine Live dall'attuale sistema (aggiornamenti inclusi)."
+
+msgid "The running system is not touched (it runs from the image mounted from the medium)."
+msgstr "Il sistema in esecuzione non viene toccato (gira dall'immagine montata dal supporto)."
+
+msgid "Reboot choosing the no-persistence mode, mount the partition"
+msgstr "Riavviare scegliendo la modalita' senza persistenza, montare la partizione"
+
+msgid "and run the command again. Otherwise use --force and reboot right after."
+msgstr "e rieseguire il comando. Oppure usare --force e riavviare subito dopo."
+
+msgid "no previous version on %s"
+msgstr "nessuna versione precedente su %s"
+
+msgid "%s firmware-missing messages in the kernel log (see: dmesg | grep -i firmware)"
+msgstr "%s messaggi di firmware mancante nel log del kernel (vedere: dmesg | grep -i firmware)"
+
+msgid "kernel and initramfs will be updated on partition %s"
+msgstr "verranno aggiornati kernel e initramfs sulla partizione %s"
+
+msgid "REFUSED (block/character device): %s"
+msgstr "RIFIUTATO (dispositivo a blocchi/caratteri): %s"
+
+msgid "writable overlay almost full (%s%%): free some space"
+msgstr "overlay quasi pieno (%s%%): liberare spazio"
+
+msgid "interfaces with IPv4: %s"
+msgstr "interfacce con IPv4: %s"
+
+msgid "none"
+msgstr "nessuno"
+
+msgid "nightos-gpu - graphics status: devices, KMS drivers, rendering, firmware."
+msgstr "nightos-gpu - stato della grafica: dispositivi, driver KMS, rendering, firmware."
+
+msgid "  nightos-gpu            full report"
+msgstr "  nightos-gpu            report completo"
+
+msgid "  nightos-gpu --short    one line: driver, acceleration, renderer"
+msgstr "  nightos-gpu --short    una riga: driver, accelerazione, renderer"
+
+msgid "  nightos-gpu --check    result only (0 hardware, 3 software, 4 not determined)"
+msgstr "  nightos-gpu --check    solo esito (0 hardware, 3 software, 4 non determinato)"
+
+msgid "Read-only: no module is loaded, no configuration is changed, no file written."
+msgstr "Sola lettura: non carica moduli, non modifica configurazioni, non scrive file."
+
+msgid "nightos-update - full NightOS update."
+msgstr "nightos-update - aggiornamento completo di NightOS."
+
+msgid "  sudo nightos-update              updates packages, NightOS components,"
+msgstr "  sudo nightos-update              aggiorna pacchetti, componenti NightOS,"
+
+msgid "                                   initramfs and boot files on the stick"
+msgstr "                                   initramfs e file di avvio sulla chiavetta"
+
+msgid "  nightos-update --check           shows what would be updated (no change)"
+msgstr "  nightos-update --check           mostra cosa verrebbe aggiornato (nessuna modifica)"
+
+msgid "  sudo nightos-update --rollback   goes back to the previous kernel/initramfs"
+msgstr "  sudo nightos-update --rollback   torna al kernel/initramfs precedente"
+
+msgid "  sudo nightos-update --rebuild    rebuilds the Live image (squashfs)"
+msgstr "  sudo nightos-update --rebuild    ricostruisce l'immagine Live (squashfs)"
+
+msgid "  sudo nightos-update --repair     restores the original NightOS components"
+msgstr "  sudo nightos-update --repair     ripristina i componenti NightOS originali"
+
+msgid "Options: --yes (no questions), --no-backup, --force, --help"
+msgstr "Opzioni: --yes (nessuna domanda), --no-backup, --force, --help"
+
+msgid "--check exit codes: 0 = nothing to update, 100 = updates available"
+msgstr "Codici di uscita di --check: 0 = nessun aggiornamento, 100 = aggiornamenti"
+
+msgid "nightos-boot-sync - align kernel and initramfs on the boot partition."
+msgstr "nightos-boot-sync - allinea il kernel e l'initramfs sulla partizione di avvio."
+
+msgid "The kernel does NOT live in the squashfs: it sits on the NIGHTOS-SYS"
+msgstr "Il kernel NON vive nel squashfs: sta nella partizione NIGHTOS-SYS, insieme a"
+
+msgid "partition together with GRUB. This script copies the kernel and initramfs of"
+msgstr "GRUB. Questo script copia kernel e initramfs del kernel installato sulla"
+
+msgid "the installed kernel onto the boot partition, keeping the previous version as"
+msgstr "partizione di avvio mantenendo la versione precedente come \"slot B\""
+
+msgid "\"slot B\" (/boot/vmlinuz.prev, /boot/initrd.img.prev), so the GRUB menu always"
+msgstr "(/boot/vmlinuz.prev, /boot/initrd.img.prev), cosi' il menu GRUB offre sempre"
+
+msgid "offers \"NightOS - previous version\" and rollback is immediate."
+msgstr "\"NightOS - versione precedente\" e il rollback e' immediato."
+
+msgid "Usage:"
+msgstr "Uso:"
+
+msgid "  nightos-boot-sync                 # align to the newest installed version"
+msgstr "  nightos-boot-sync                 # allinea alla versione piu' recente installata"
+
+msgid "  nightos-boot-sync --kernel 6.12.x # align to a specific version"
+msgstr "  nightos-boot-sync --kernel 6.12.x # allinea a una versione specifica"
+
+msgid "  nightos-boot-sync --rollback      # swap slot A and slot B"
+msgstr "  nightos-boot-sync --rollback      # inverte slot A e slot B"
+
+msgid "  --yes / --force                   # no questions"
+msgstr "  --yes / --force                   # nessuna domanda"
+
+msgid "nightos-doctor - NightOS system diagnosis."
+msgstr "nightos-doctor - diagnosi del sistema NightOS."
+
+msgid "Read-only: nothing is mounted, unmounted, written or repaired. Every check"
+msgstr "Sola lettura: non monta, non smonta, non scrive e non ripara nulla. Ogni"
+
+msgid "prints PASS, WARNING or ERROR; the exit code is 1 only when at least one"
+msgstr "controllo stampa PASS, AVVISO o ERRORE; il codice di uscita e' 1 solo se"
+
+msgid "check failed. --export writes the same report to a file."
+msgstr "almeno un controllo e' fallito. --export scrive lo stesso report su file."
+
+msgid "nightos-hw-report - hardware inventory for diagnosis."
+msgstr "nightos-hw-report - inventario hardware utile alla diagnosi."
+
+msgid "Read-only. It collects no user names, personal files, MAC addresses or"
+msgstr "Sola lettura. Non raccoglie nomi utente, file personali, indirizzi MAC o"
+
+msgid "network contents: only device classes, drivers and firmware."
+msgstr "contenuti di rete: solo classi di dispositivo, driver e firmware."
+
+msgid "nightos-prefetch - progressive caching of the system image."
+msgstr "nightos-prefetch - caricamento progressivo dell'immagine di sistema in cache."
+
+msgid "The system is not copied into RAM: the squashfs is mounted from the medium"
+msgstr "Il sistema non viene copiato in RAM: il squashfs e' montato dal supporto e i"
+
+msgid "and blocks are read when needed. This command brings the everyday components"
+msgstr "blocchi vengono letti quando servono. Questo comando porta in page cache i"
+
+msgid "into the page cache and, in RAM Mode, the rest of the image, with the lowest"
+msgstr "componenti dell'uso ordinario e, in RAM Mode, il resto dell'immagine, con"
+
+msgid "I/O priority (systemd unit with IOSchedulingClass=idle): it never blocks boot"
+msgstr "priorita' I/O minima (unita' systemd con IOSchedulingClass=idle): non blocca"
+
+msgid "or the desktop, and it stops when free memory falls below the threshold. The"
+msgstr "l'avvio ne' il desktop, e se la memoria disponibile scende sotto la soglia si"
+
+msgid "cache stays reclaimable by the kernel."
+msgstr "ferma. La cache e' comunque reclamabile dal kernel."
+
+msgid "  nightos-prefetch          hot components; in RAM Mode also the image"
+msgstr "  nightos-prefetch          componenti caldi; in RAM Mode anche l'immagine"
+
+msgid "  nightos-prefetch --hot    hot components only (USB mode)"
+msgstr "  nightos-prefetch --hot    solo i componenti caldi (modalita' USB)"
+
+msgid "  nightos-prefetch --full   the full image only"
+msgstr "  nightos-prefetch --full   solo l'immagine completa"
+
+msgid "State in /run/nightos/prefetch-state: running | hot | done | partial | off"
+msgstr "Stato in /run/nightos/prefetch-state: running | hot | done | partial | off"
+
+msgid "nightos-selftest - automated tests of the fundamental functions."
+msgstr "nightos-selftest - test automatici delle funzioni fondamentali."
+
+msgid "Read-only: nothing is mounted, unmounted, written or repaired. Every test has"
+msgstr "Sola lettura: non monta, non smonta, non scrive e non ripara nulla. Ogni test"
+
+msgid "a stable identifier (T01...), a description, a severity and a result; the exit"
+msgstr "ha un identificativo stabile (T01...), una descrizione, una gravita' e un"
+
+msgid "code is 1 if at least one test failed. T01-T12 are the regressions of the"
+msgstr "esito; il codice di uscita e' 1 se almeno un test e' fallito. I test T01-T12"
+
+msgid "defects found during the audit: if they come back, the system is not reliable."
+msgstr "sono le regressioni dei difetti trovati durante l'audit: se tornano, il"
+
+msgid "nightos-storage - space on the NightOS stick"
+msgstr "nightos-storage - spazio della chiavetta NightOS"
+
+msgid "  nightos-storage                 summary: partitions, used/free space,"
+msgstr "  nightos-storage                 riepilogo: partizioni, spazio usato/libero,"
+
+msgid "                                  personal data, cache, backups"
+msgstr "                                  dati personali, cache, backup"
+
+msgid "  nightos-storage --dirs [PATH]   directories taking the most space"
+msgstr "  nightos-storage --dirs [PATH]   directory che occupano piu' spazio"
+
+msgid "  nightos-storage --clean         free space (apt cache, journal, trash,"
+msgstr "  nightos-storage --clean         libera spazio (cache apt, journal, cestino,"
+
+msgid "                                  temporary files, old logs)"
+msgstr "                                  file temporanei, log vecchi)"
+
+msgid "  nightos-storage --grow          grow the persistence to the whole stick"
+msgstr "  nightos-storage --grow          estende la persistenza a tutta la chiavetta"
+
+msgid "                                  (reboot afterwards: the filesystem is grown)"
+msgstr "                                  (poi riavvio: il filesystem viene allargato)"
+
+msgid "No operation touches disks other than the one the system booted from."
+msgstr "Nessuna operazione tocca dischi diversi da quello da cui e' avviato il sistema."
+
+msgid "Internet connection available"
+msgstr "connessione a Internet disponibile"
+
+msgid "Updates available: %s packages"
+msgstr "Aggiornamenti disponibili: %s pacchetti"
+
+msgid "  new kernel to activate: %s\\n"
+msgstr "  nuovo kernel da attivare: %s\\n"
+
+msgid "The files in %s will be overwritten by the archive contents."
+msgstr "I file presenti in %s saranno sovrascritti da quelli dell'archivio."
+
+msgid "backup in progress: %s"
+msgstr "backup in corso: %s"
+
+msgid "Report written to %s (%s lines)\\n"
+msgstr "Report scritto in %s (%s righe)\\n"
+
+msgid "unknown option: %s"
+msgstr "opzione sconosciuta: %s"
+
+msgid "unknown"
+msgstr "sconosciuto"
+
+msgid "Kernel and drivers"
+msgstr "Kernel e driver"
+
+msgid "model"
+msgstr "modello"
+
+msgid "vector"
+msgstr "vettoriale"
+
+msgid "total RAM"
+msgstr "RAM totale"
+
+msgid "Drivers and firmware"
+msgstr "Driver e firmware"
+
+msgid "Loaded drivers"
+msgstr "Driver caricati"
+
+msgid "stopped at %s MiB: %s MiB available (< %s MiB)"
+msgstr "interrotto a %s MiB: %s MiB disponibili (< %s MiB)"
+
+msgid "missing"
+msgstr "assente"
+
+msgid "/usr/local/bin/xfce4-session-logout missing or conflicting"
+msgstr "/usr/local/bin/xfce4-session-logout assente o in conflitto"
+
+msgid "/usr/local/bin/librewolf or /usr/share/librewolf/librewolf missing"
+msgstr "/usr/local/bin/librewolf o /usr/share/librewolf/librewolf assente"
+
+msgid "unknown option: %s (try --help)"
+msgstr "opzione sconosciuta: %s (prova --help)"
+
+msgid "unknown option: %s (use --help)"
+msgstr "opzione sconosciuta: %s (usa --help)"
+
+msgid "System state backup"
+msgstr "Backup dello stato di sistema"
+
+msgid "Repositories and connectivity"
+msgstr "Repository e connettività"
+
+msgid "Kernel, initramfs and boot"
+msgstr "Kernel, initramfs e avvio"
+
+msgid "Installing updates"
+msgstr "Installazione degli aggiornamenti"
+
+msgid "apt-get full-upgrade failed: attempting automatic recovery"
+msgstr "apt-get full-upgrade è fallito: tentativo di ripristino automatico"
+
+msgid "boot log without hotplug errors"
+msgstr "log di avvio senza errori di hotplug"
+
+msgid "see /run/nightos/boot.log"
+msgstr "vedi /run/nightos/boot.log"
+
+msgid "essential modules active (USB, storage, squashfs, overlay, ext4, vfat)"
+msgstr "moduli essenziali attivi (USB, storage, squashfs, overlay, ext4, vfat)"
+
+msgid "essential modules active"
+msgstr "moduli essenziali attivi"
+
+msgid "missing:%s"
+msgstr "mancanti:%s"
+
+msgid "running kernel modules present (%s)"
+msgstr "moduli del kernel in esecuzione presenti (%s)"
+
+msgid "/lib/modules/%s missing"
+msgstr "/lib/modules/%s assente"
+
+msgid "Live image mounted and readable"
+msgstr "immagine Live montata e leggibile"
+
+msgid "overlay: upperdir and workdir on the same filesystem"
+msgstr "overlay: upperdir e workdir sullo stesso filesystem"
+
+msgid "persistence mounted read-write"
+msgstr "persistenza montata in scrittura"
+
+msgid "options: %s"
+msgstr "opzioni: %s"
+
+msgid "persistence writable"
+msgstr "persistenza scrivibile"
+
+msgid "write test in /home failed"
+msgstr "prova di scrittura in /home fallita"
+
+msgid "%s MiB free"
+msgstr "%s MiB liberi"
+
+msgid "writable persistence with free space (%s MiB free)"
+msgstr "persistenza scrivibile con spazio libero (%s MiB liberi)"
+
+msgid "persistence active"
+msgstr "persistenza attiva"
+
+msgid "temporary mode"
+msgstr "modalita' temporanea"
+
+msgid "XFCE shutdown guard installed"
+msgstr "guardia di spegnimento XFCE installata"
+
+msgid "%s lock(s) without a process"
+msgstr "%s lock senza processo"
+
+msgid "free space in the writable layer (%s MiB)"
+msgstr "spazio libero nello strato scrivibile (%s MiB)"
+
+msgid "%s MiB"
+msgstr "%s MiB"
+
+msgid "nftables firewall loaded"
+msgstr "firewall nftables caricato"
+
+msgid "unexpected response"
+msgstr "risposta inattesa"
+
+msgid "rules missing: sudo systemctl restart nightos-firewall"
+msgstr "regole assenti: sudo systemctl restart nightos-firewall"
+
+msgid "ERROR: unknown option: %s"
+msgstr "ERRORE: opzione sconosciuta: %s"
+
+msgid "reboot required"
+msgstr "riavvio necessario"
+
+msgid "Operation already in progress: please wait."
+msgstr "Operazione gia' in corso: attendere."
+
+msgid "Shutting down..."
+msgstr "Spegnimento in corso..."
+
+msgid "Rebooting..."
+msgstr "Riavvio in corso..."
+
+msgid "Logging out..."
+msgstr "Uscita in corso..."
+
+msgid "Request sent:"
+msgstr "Richiesta inviata:"
+
+msgid "PASS"
+msgstr "PASS"
+
+msgid "WARNING"
+msgstr "AVVISO"
+
+msgid "ERROR"
+msgstr "ERRORE"
+
+msgid "running kernel = last installed (%s)"
+msgstr "kernel in esecuzione = ultimo installato (%s)"
+
+msgid "manifest: %s components unchanged"
+msgstr "manifest: %s componenti invariati"
+
+msgid "manifest: %s components changed or missing (use 'sudo nightos-update --repair')"
+msgstr "manifest: %s componenti modificati o assenti (usare 'sudo nightos-update --repair')"
+
+msgid "usage %s%%"
+msgstr "occupazione %s%%"
+
+msgid "Resources"
+msgstr "Risorse"
+
+msgid "available RAM below 512 MiB: risk of instability"
+msgstr "RAM disponibile sotto 512 MiB: rischio di instabilita'"
+
+msgid "available RAM below 1 GiB"
+msgstr "RAM disponibile sotto 1 GiB"
+
+msgid "available RAM sufficient"
+msgstr "RAM disponibile sufficiente"
+
+msgid "essential modules loaded or built in"
+msgstr "moduli essenziali caricati o integrati"
+
+msgid "essential modules not active: %s"
+msgstr "moduli essenziali non attivi: %s"
+
+msgid "Devices"
+msgstr "Dispositivi"
+
+msgid "architecture"
+msgstr "architettura"
+
+msgid "logical cores"
+msgstr "core logici"
+
+msgid "available RAM"
+msgstr "RAM disponibile"
+
+msgid "Network adapters detected"
+msgstr "Schede di rete rilevate"
+
+msgid "Firmware missing from the kernel log"
+msgstr "Firmware mancanti nel kernel log"
+
+msgid "built-in/-"
+msgstr "integrato/-"
+
+msgid "connectivity: %s"
+msgstr "connettivita': %s"
+
+msgid "Connectivity tests"
+msgstr "Test connettivita'"
+
+msgid "boot log         : %s"
+msgstr "log di boot      : %s"
+
+msgid "persistent partition (LABEL=%s)"
+msgstr "partizione persistente (LABEL=%s)"
+
+msgid "ERROR:"
+msgstr "ERRORE:"
+
+msgid "graphics adapters"
+msgstr "schede video"
+
+msgid "none detected by lspci"
+msgstr "nessuna rilevata da lspci"
+
+msgid "lspci not available"
+msgstr "lspci non disponibile"
+
+msgid "Driver and DRM nodes"
+msgstr "Driver e nodi DRM"
+
+msgid "render node"
+msgstr "nodo di rendering"
+
+msgid "yes"
+msgstr "si'"
+
+msgid "no"
+msgstr "no"
+
+msgid "session type"
+msgstr "tipo di sessione"
+
+msgid "acceleration"
+msgstr "accelerazione"
+
+msgid "GPU firmware"
+msgstr "Firmware GPU"
+
+msgid "present"
+msgstr "presente"
+
+msgid "firmware %s"
+msgstr "firmware %s"
+
+msgid "no GPU vendor recognised by lspci"
+msgstr "nessun produttore GPU riconosciuto da lspci"
+
+msgid "kernel errors"
+msgstr "errori del kernel"
+
+msgid "no problem reported"
+msgstr "nessun problema segnalato"
+
+msgid "dmesg not readable without privileges"
+msgstr "dmesg non leggibile senza privilegi"
+
+msgid "Result"
+msgstr "Esito"
+
+msgid "not detected"
+msgstr "non rilevato"
+
+msgid "disks"
+msgstr "dischi"
+
+msgid "USB devices"
+msgstr "dispositivi USB"
+
+msgid "interfaces"
+msgstr "interfacce"
+
+msgid "loaded modules"
+msgstr "moduli caricati"
+
+msgid "USB Bluetooth detected"
+msgstr "Bluetooth USB rilevato"
+
+msgid "PCI Bluetooth detected"
+msgstr "Bluetooth PCI rilevato"
+
+msgid "no error reported by the kernel"
+msgstr "nessun errore segnalato dal kernel"
+
+msgid "%s present"
+msgstr "%s presente"
+
+msgid "drivers in use:"
+msgstr "driver in uso:"
+
+msgid "Report generated. No personal data collected."
+msgstr "Report generato. Nessun dato personale raccolto."
+
+msgid "Interfaces"
+msgstr "Interfacce"
+
+msgid "loaded"
+msgstr "caricato"
+
+msgid "RF block (Wi-Fi/Bluetooth)"
+msgstr "Blocco RF (Wi-Fi/Bluetooth)"
+
+msgid "Addressing and DNS"
+msgstr "Indirizzamento e DNS"
+
+msgid "ICMP to 1.1.1.1: OK"
+msgstr "ICMP verso 1.1.1.1: OK"
+
+msgid "ICMP to 1.1.1.1: failed"
+msgstr "ICMP verso 1.1.1.1: fallito"
+
+msgid "Root filesystem (overlay)"
+msgstr "Filesystem root (overlay)"
+
+msgid "boot mode: %s"
+msgstr "modalita di avvio: %s"
+
+msgid "boot medium      : %s"
+msgstr "supporto di avvio : %s"
+
+msgid "overlay : %s"
+msgstr "overlay : %s"
+
+msgid "home    : %s (mounted on /home)"
+msgstr "home    : %s (montata su /home)"
+
+msgid "Services"
+msgstr "Servizi"
+
+msgid "firmware %s present"
+msgstr "firmware %s presente"
+
+msgid "firmware %s missing"
+msgstr "firmware %s mancante"
+
+msgid "missing firmware:"
+msgstr "firmware mancante:"
+
+msgid "storage controllers"
+msgstr "controller di archiviazione"
+
+msgid "controller USB"
+msgstr "controller USB"
+
+msgid "network adapters"
+msgstr "schede di rete"
+
+msgid "audio controllers"
+msgstr "controller audio"
+
+msgid "audio server"
+msgstr "server audio"
+
+msgid "KMS driver"
+msgstr "driver KMS"
+
+msgid "not available"
+msgstr "non disponibile"
+

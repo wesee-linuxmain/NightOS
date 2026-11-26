@@ -1,0 +1,160 @@
+#!/bin/bash
+# nightos-gpu - graphics status: devices, KMS drivers, rendering, firmware.
+#
+#   nightos-gpu            full report
+#   nightos-gpu --short    one line: driver, acceleration, renderer
+#   nightos-gpu --check    result only (0 hardware, 3 software, 4 not determined)
+#
+# Read-only: no module is loaded, no configuration is changed, no file written.
+set -uo pipefail
+
+# messaggi e lingua scelta (/usr/local/lib/nightos/i18n.sh)
+for _i18n in /usr/local/lib/nightos/i18n.sh "$(dirname "$0")/lib/nightos-i18n.sh"; do
+    [ -r "$_i18n" ] && . "$_i18n" && break
+done
+
+
+MODE=report
+case "${1:-}" in
+    --short) MODE=short ;;
+    --check) MODE=check ;;
+    -h|--help) nightos_usage "$0" 2 8; exit 0 ;;
+    "") ;;
+    *) echo "ERROR: unknown option: $1" >&2; exit 2 ;;
+esac
+
+have()  { command -v "$1" >/dev/null 2>&1; }
+hdr()   { printf '\n== %s ==\n' "$*"; }
+field() { printf '  %-20s %s\n' "$1" "$2"; }
+first() { sed -n '1p'; }
+
+# ------------------------------------------------------------- driver KMS
+# Un solo card per driver: il primo nodo DRM con un driver registrato.
+drm_driver=""
+drm_cards=""
+for d in /sys/class/drm/card[0-9]; do
+    [ -e "$d" ] || continue
+    drm_cards="${drm_cards:+$drm_cards }$(basename "$d")"
+    [ -n "$drm_driver" ] && continue
+    [ -e "$d/device/driver" ] || continue
+    drm_driver=$(basename "$(readlink -f "$d/device/driver")")
+done
+render_node=no
+[ -e /dev/dri/renderD128 ] && render_node=si
+session_type="${XDG_SESSION_TYPE:-}"
+
+# ------------------------------------------------------------- rendering
+gl_vendor="" ; gl_renderer="" ; gl_version=""
+if have glxinfo && [ -n "${DISPLAY:-}" ]; then
+    info=$(glxinfo -B 2>/dev/null || true)
+    gl_vendor=$(printf '%s\n' "$info" | sed -n 's/^OpenGL vendor string: //p' | first)
+    gl_renderer=$(printf '%s\n' "$info" | sed -n 's/^OpenGL renderer string: //p' | first)
+    gl_version=$(printf '%s\n' "$info" | sed -n 's/^OpenGL version string: //p' | first)
+fi
+if [ -z "$gl_renderer" ] && have eglinfo; then
+    gl_renderer=$(eglinfo 2>/dev/null | sed -n 's/^OpenGL renderer string: //p' | first)
+fi
+
+# software quando il rendering e' un rasterizzatore su CPU; senza driver KMS
+# non c'e' accelerazione possibile.
+accel=no
+state="$(n_ 'not determined')"
+code=4
+case "$(printf '%s' "$gl_renderer" | tr '[:upper:]' '[:lower:]')" in
+    *llvmpipe*|*softpipe*|*swrast*)
+        accel=no; state="software"; code=3 ;;
+    "")
+        if [ -z "$drm_driver" ]; then
+            state="$(n_ 'no KMS driver')"; code=4
+        else
+            state="$(n_ 'not determined')"; code=4
+        fi ;;
+    *)
+        if [ -n "$drm_driver" ]; then
+            accel=si; state="hardware"; code=0
+        else
+            state="$(n_ 'no KMS driver')"; code=4
+        fi ;;
+esac
+
+if [ "$MODE" = short ]; then
+    printf 'driver=%s accel=%s renderer=%s\n' \
+        "${drm_driver:-$(n_ 'none')}" "$accel" "${gl_renderer:-$(n_ 'unknown')}"
+    exit 0
+fi
+
+if [ "$MODE" = check ]; then
+    printf 'nightos-gpu: %s (driver=%s, renderer=%s)\n' \
+        "$state" "${drm_driver:-$(n_ 'none')}" "${gl_renderer:-$(n_ 'unknown')}"
+    exit "$code"
+fi
+
+# ------------------------------------------------------------- report
+printf "$(n_ 'NightOS GPU - %s\n')" "$(date -Is)"
+
+hdr "$(n_ 'Devices')"
+if have lspci; then
+    devs=$(lspci -nnk 2>/dev/null | grep -A3 -iE 'vga compatible controller|3d controller|display controller')
+    if [ -n "$devs" ]; then
+        printf '%s\n' "$devs" | sed 's/^/  /'
+    else
+        field "$(n_ 'graphics adapters')" "$(n_ 'none detected by lspci')"
+    fi
+else
+    field "$(n_ 'graphics adapters')" "$(n_ 'lspci not available')"
+fi
+gpu_ids=$(lspci -nn 2>/dev/null | grep -iE 'vga compatible controller|3d controller|display controller')
+
+hdr "$(n_ 'Driver and DRM nodes')"
+field "$(n_ 'KMS driver')" "${drm_driver:-$(n_ 'none')}"
+field "$(n_ '/dev/dri nodes')" "${drm_cards:-$(n_ 'none')}"
+field "$(n_ 'render node')" "$(n_ "$render_node")"
+field "$(n_ 'session type')" "${session_type:-$(n_ 'unknown')}"
+
+hdr "Rendering (Mesa)"
+field "$(n_ 'vendor')" "${gl_vendor:-$(n_ 'not available')}"
+field "$(n_ 'renderer')" "${gl_renderer:-$(n_ 'not available')}"
+field "$(n_ 'OpenGL')" "${gl_version:-$(n_ 'not available')}"
+field "$(n_ 'acceleration')" "$accel"
+
+hdr "$(n_ 'GPU firmware')"
+found_vendor=no
+for spec in "intel:i915 xe" "amd:amdgpu radeon" "nvidia:nvidia"; do
+    vendor=${spec%%:*}
+    dirs=${spec#*:}
+    printf '%s' "$gpu_ids" | grep -qi "$vendor" || continue
+    found_vendor=yes
+    for dir in $dirs; do
+        if [ -d "/lib/firmware/$dir" ]; then
+            field "$(nf_ 'firmware %s' "$dir")" "$(n_ 'present')"
+        else
+            field "$(nf_ 'firmware %s' "$dir")" "$(n_ 'missing')"
+        fi
+    done
+done
+[ "$found_vendor" = no ] && field "$(n_ 'firmware')" "$(n_ 'no GPU vendor recognised by lspci')"
+# una sola lettura: il buffer del kernel e' grande e dmesg puo' essere
+# riservato a root (kernel.dmesg_restrict).
+dmesg_out=$(dmesg 2>/dev/null || true)
+if [ -n "$dmesg_out" ]; then
+    errs=$(printf '%s\n' "$dmesg_out" | grep -i 'firmware' | grep -iE 'failed|not found|missing' | first)
+    field "$(n_ 'kernel errors')" "${errs:-$(n_ 'no problem reported')}"
+else
+    field "$(n_ 'kernel errors')" "$(n_ 'dmesg not readable without privileges')"
+fi
+
+hdr "$(n_ 'Result')"
+case "$state" in
+    hardware)
+        printf "$(n_ '  hardware acceleration active (driver %s).\n')" "$drm_driver" ;;
+    software)
+        printf "$(n_ '  software rendering: no driver accelerates drawing.\n')"
+        printf "$(n_ '  normal without a dedicated GPU or inside a virtual machine; with a real GPU\n')"
+        printf "$(n_ '  check driver and firmware with: sudo nightos-doctor\n')" ;;
+    "$(n_ 'no KMS driver')")
+        printf "$(n_ '  no KMS driver loaded: the X server uses the basic framebuffer.\n')"
+        printf "$(n_ '  check the card driver with: sudo nightos-doctor\n')" ;;
+    *)
+        printf "$(n_ '  state cannot be determined without an active graphical session.\n')"
+        printf "$(n_ '  run the command from the desktop, or: nightos-gpu --short\n')" ;;
+esac

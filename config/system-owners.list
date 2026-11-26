@@ -1,0 +1,16 @@
+# NightOS - proprietari dei percorsi di sistema persi estraendo il rootfs senza privilegi.
+# Formato: <proprietario> <modo> <percorso>
+root:shadow 0640 /etc/shadow
+root:shadow 0640 /etc/shadow-
+root:shadow 0640 /etc/gshadow
+root:shadow 0640 /etc/gshadow-
+root:kvm 0750 /etc/polkit-1/rules.d
+colord:colord 0700 /var/lib/colord
+colord:colord 0755 /var/lib/colord/icc
+lightdm:lightdm 0750 /var/lib/lightdm
+systemd-network:systemd-network 0755 /var/lib/systemd/network
+root:adm 0640 /var/log/apt/term.log
+root:utmp 0660 /var/log/btmp
+root:utmp 0664 /var/log/lastlog
+root:utmp 0664 /var/log/wtmp
+root:mail 2775 /var/mail

@@ -1,0 +1,222 @@
+#!/bin/bash
+# nightos-selftest - automated tests of the fundamental functions.
+#
+#   nightos-selftest [--verbose] [--export FILE]
+#
+# Read-only: nothing is mounted, unmounted, written or repaired. Every test has
+# a stable identifier (T01...), a description, a severity and a result; the exit
+# code is 1 if at least one test failed. T01-T12 are the regressions of the
+# defects found during the audit: if they come back, the system is not reliable.
+set -uo pipefail
+
+for _lib in /usr/local/lib/nightos/common.sh "$(dirname "$0")/lib/nightos-common.sh"; do
+    [ -r "$_lib" ] && . "$_lib" && break
+done
+[ -n "${NIGHTOS_PERSIST:-}" ] || { echo "$(n_ 'ERROR: nightos-common.sh library not found')" >&2; exit 1; }
+
+VERBOSE=0
+EXPORT=""
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --verbose|-v) VERBOSE=1 ;;
+        --export) EXPORT="${2:-}"; [ -n "$EXPORT" ] || { echo "$(n_ 'ERROR: --export requires a file')" >&2; exit 2; }; shift ;;
+        -h|--help) nightos_usage "$0" 2 9; exit 0 ;;
+        *) echo "$(nf_ 'ERROR: unknown option: %s' "$1")" >&2; exit 2 ;;
+    esac
+    shift
+done
+[ -n "$EXPORT" ] && exec > >(tee "$EXPORT") 2>&1
+
+PASS=0; FAIL=0; SKIP=0
+pass() { PASS=$((PASS + 1)); printf '  %-5s PASS  %-6s %s\n' "$1" "$2" "$3"; }
+fail() { FAIL=$((FAIL + 1)); printf '  %-5s FAIL  %-6s %s\n' "$1" "$2" "$3"; [ -n "${4:-}" ] && printf '        %s\n' "$4"; }
+skip() { SKIP=$((SKIP + 1)); printf '  %-5s SKIP  %-6s %s\n' "$1" "$2" "$3"; }
+detail() { [ "$VERBOSE" = 1 ] && printf '        %s\n' "$*"; return 0; }
+
+printf 'NightOS selftest - %s\n' "$(date -Is)"
+printf 'host: %s - kernel %s\n\n' "$(uname -n)" "$(uname -r)"
+
+# T01 - regressione: /proc/sys/kernel/hotplug non esiste sui kernel Debian 6.12
+# (CONFIG_UEVENT_HELPER non abilitato) e non deve essere scritto.
+if grep -qE '^[^#]*/proc/sys/kernel/hotplug' /usr/share/nightos/initramfs/init 2>/dev/null; then
+    fail T01 ALTA "$(n_ 'initramfs: no write to /proc/sys/kernel/hotplug')" \
+        "$(n_ 'the file does not exist: use devtmpfs + mdev/udev')"
+else
+    pass T01 ALTA "$(n_ 'initramfs: no write to /proc/sys/kernel/hotplug')"
+fi
+
+# T02 - regressione: nessun errore di hotplug nel log di avvio.
+if [ -r /run/nightos/boot.log ]; then
+    if grep -qi 'hotplug.*nonexistent\|nonexistent directory' /run/nightos/boot.log; then
+        fail T02 ALTA "$(n_ 'boot log without hotplug errors')" "$(n_ 'see /run/nightos/boot.log')"
+    else
+        pass T02 ALTA "$(n_ 'boot log without hotplug errors')"
+    fi
+else
+    skip T02 ALTA "$(n_ 'boot log not available')"
+fi
+
+# T03 - moduli essenziali caricati o integrati nel kernel.
+missing=""
+for m in usbhid hid-generic usb-storage sd_mod squashfs overlay loop ext4 vfat; do
+    grep -q "^$(printf '%s' "$m" | tr '-' '_') " /proc/modules 2>/dev/null && continue
+    grep -qs "/$m\.ko" "/lib/modules/$(uname -r)/modules.builtin" && continue
+    missing="$missing $m"
+done
+if [ -z "$missing" ]; then
+    pass T03 ALTA "$(n_ 'essential modules active (USB, storage, squashfs, overlay, ext4, vfat)')"
+else
+    fail T03 ALTA "$(n_ 'essential modules active')" "$(nf_ 'missing:%s' "$missing")"
+fi
+
+# T04 - kernel in esecuzione e moduli appartengono alla stessa versione.
+if [ -d "/lib/modules/$(uname -r)" ]; then
+    pass T04 ALTA "$(nf_ 'running kernel modules present (%s)' "$(uname -r)")"
+else
+    fail T04 ALTA "$(n_ 'running kernel modules present')" "$(nf_ '/lib/modules/%s missing' "$(uname -r)")"
+fi
+
+# T05 - l'immagine Live e' montata e leggibile.
+lower=$(findmnt -no OPTIONS / 2>/dev/null | tr ',' '\n' | sed -n 's/^lowerdir=//p')
+if [ -n "$lower" ] && [ -r "$lower/etc/os-release" ]; then
+    pass T05 ALTA "$(n_ 'Live image mounted and readable')"
+    detail "lowerdir=$lower"
+else
+    fail T05 ALTA "$(n_ 'Live image mounted and readable')" "lowerdir='${lower:-$(n_ 'missing')}'"
+fi
+
+# T06 - overlay su un solo filesystem per upperdir e workdir (vincolo del kernel:
+# entrambe le directory devono stare sullo stesso filesystem).
+upper=$(findmnt -no OPTIONS / 2>/dev/null | tr ',' '\n' | sed -n 's/^upperdir=//p')
+work=$(findmnt -no OPTIONS / 2>/dev/null | tr ',' '\n' | sed -n 's/^workdir=//p')
+if [ -n "$upper" ] && [ -n "$work" ] && [ -d "$upper" ] && [ -d "$work" ] &&
+   [ "$(stat -c %d "$upper")" = "$(stat -c %d "$work")" ]; then
+    pass T06 ALTA "$(n_ 'overlay: upperdir and workdir on the same filesystem')"
+    detail "upperdir=$upper"
+else
+    fail T06 ALTA "$(n_ 'overlay: upperdir and workdir on the same filesystem')" \
+        "upper='${upper:-?}' work='${work:-?}'"
+fi
+
+# T07 - persistenza montata in scrittura (non solo "esiste") e con spazio.
+# La directory di mount e' di root: la prova di scrittura si fa nella home
+# dell'utente, che e' la stessa partizione e appartiene a uid 1000.
+if [ "$(cat /run/nightos/persist-mode 2>/dev/null)" = persistent ]; then
+    avail=$(df -k --output=avail "$NIGHTOS_PERSIST" 2>/dev/null | tail -1 | tr -d ' ')
+    opts=$(findmnt -no OPTIONS --target "$NIGHTOS_PERSIST" 2>/dev/null || true)
+    ro=no
+    case ",$opts," in *,ro,*) ro=yes ;; esac
+    if [ "$ro" = yes ]; then
+        fail T07 ALTA "$(n_ 'persistence mounted read-write')" "$(nf_ 'options: %s' "$opts")"
+    elif ! touch "$NIGHTOS_PERSIST/home/.nightos-selftest" 2>/dev/null; then
+        fail T07 ALTA "$(n_ 'persistence writable')" "$(n_ 'write test in /home failed')"
+    elif [ "${avail:-0}" -lt 65536 ]; then
+        fail T07 MEDIA "$(n_ 'writable persistence with free space')" "$(nf_ '%s MiB free' "$((avail / 1024))")"
+    else
+        rm -f "$NIGHTOS_PERSIST/home/.nightos-selftest" 2>/dev/null || true
+        pass T07 ALTA "$(nf_ 'writable persistence with free space (%s MiB free)' "$((avail / 1024))")"
+    fi
+else
+    skip T07 MEDIA "$(n_ 'persistence active')" "$(n_ 'temporary mode')"
+fi
+
+# T08 - verita' sulla rimozione del supporto: se la persistenza e' sulla USB il
+# supporto non e' rimovibile, in nessuna modalita' di avvio.
+safe=$(cat /run/nightos/usb-safe-remove 2>/dev/null || echo "")
+pdev=$(findmnt -no SOURCE "$NIGHTOS_PERSIST" 2>/dev/null || true)
+psys=""
+[ -n "$pdev" ] && psys=$(readlink -f "/sys/class/block/$(basename "$pdev")" 2>/dev/null)
+case "$psys" in
+    *"/usb"*)
+        if [ "$safe" = no ]; then
+            pass T08 ALTA "$(n_ 'removal of the medium reported as unsafe with USB persistence')"
+        else
+            fail T08 ALTA "$(n_ 'removal of the medium reported as unsafe with USB persistence')" \
+                "usb-safe-remove='${safe:-$(n_ 'missing')}'"
+        fi ;;
+    "") skip T08 ALTA "$(n_ 'persistence not active')" ;;
+    *) skip T08 ALTA "$(n_ 'persistence on a non-USB device')" ;;
+esac
+
+# T09 - ogni collegamento visibile del desktop punta a un programma esistente.
+dead=""
+for f in /usr/share/applications/*.desktop /usr/local/share/applications/*.desktop; do
+    [ -f "$f" ] || continue
+    grep -q '^NoDisplay=true' "$f" && continue
+    exe=$(grep -m1 '^Exec=' "$f" | cut -d= -f2- | awk '{print $1}')
+    case "$exe" in ""|env) continue ;; esac
+    case "$exe" in /*) [ -x "$exe" ] && continue ;; esac
+    command -v "$exe" >/dev/null 2>&1 || dead="$dead ${f##*/}"
+done
+if [ -z "$dead" ]; then
+    pass T09 MEDIA "$(n_ 'no desktop launcher points to a missing program')"
+else
+    fail T09 MEDIA "$(n_ 'no desktop launcher points to a missing program')" "$(n_ 'missing program:$dead')"
+fi
+
+# T10 - guardia di spegnimento installata: una sola richiesta alla volta.
+if [ -x /usr/local/bin/xfce4-session-logout ] && [ -x /usr/bin/xfce4-session-logout ] &&
+   [ "$(readlink -f /usr/local/bin/xfce4-session-logout)" != "$(readlink -f /usr/bin/xfce4-session-logout)" ]; then
+    pass T10 ALTA "$(n_ 'XFCE shutdown guard installed (one request at a time)')"
+else
+    fail T10 ALTA "$(n_ 'XFCE shutdown guard installed')" \
+        "$(n_ '/usr/local/bin/xfce4-session-logout missing or conflicting')"
+fi
+
+# T11 - avvio di LibreWolf protetto dai lock orfani, senza profili nuovi.
+if [ -x /usr/local/bin/librewolf ] && [ -x /usr/share/librewolf/librewolf ]; then
+    orphans=0
+    for prof in "$HOME"/.librewolf/*/; do
+        [ -L "${prof}lock" ] || continue
+        pid=$(readlink "${prof}lock" 2>/dev/null | sed 's/.*+//')
+        case "$pid" in ''|*[!0-9]*) orphans=$((orphans + 1)) ;; *)
+            kill -0 "$pid" 2>/dev/null || orphans=$((orphans + 1)) ;;
+        esac
+    done
+    if [ "$orphans" -eq 0 ]; then
+        pass T11 MEDIA "$(n_ 'no orphan LibreWolf profile lock')"
+    else
+        fail T11 MEDIA "$(n_ 'no orphan LibreWolf profile lock')" "$(nf_ '%s lock(s) without a process' "$orphans")"
+    fi
+else
+    fail T11 MEDIA "$(n_ 'LibreWolf start with lock handling')" \
+        "$(n_ '/usr/local/bin/librewolf or /usr/share/librewolf/librewolf missing')"
+fi
+
+# T12 - nessuna unita' systemd in stato failed.
+failed=$(systemctl --failed --no-legend --no-pager 2>/dev/null | wc -l)
+if [ "${failed:-0}" -eq 0 ]; then
+    pass T12 MEDIA "$(n_ 'no systemd unit in failed state')"
+else
+    fail T12 MEDIA "$(n_ 'no systemd unit in failed state')" \
+        "$(systemctl --failed --no-legend --no-pager 2>/dev/null | awk '{print $1}' | paste -sd' ' -)"
+fi
+
+# T13 - spazio nello strato scrivibile (RAM o USB) sufficiente a lavorare.
+root_avail=$(df -k --output=avail / 2>/dev/null | tail -1 | tr -d ' ')
+if [ "${root_avail:-0}" -gt 131072 ]; then
+    pass T13 MEDIA "$(nf_ 'free space in the writable layer (%s MiB)' "$((root_avail / 1024))")"
+else
+    fail T13 ALTA "$(n_ 'free space in the writable layer')" "$(nf_ '%s MiB' "$((root_avail / 1024))")"
+fi
+
+# T14 - firewall nftables caricato. nft sta in /usr/sbin, che non e' sempre nel
+# PATH di un utente: si interroga tramite sudo (NOPASSWD), che usa secure_path.
+if out=$(sudo -n nft list table inet nightos 2>&1); then
+    case "$out" in
+        *"table inet nightos"*) pass T14 MEDIA "$(n_ 'nftables firewall loaded')" ;;
+        *) fail T14 MEDIA "$(n_ 'nftables firewall loaded')" "$(n_ 'unexpected response')" ;;
+    esac
+else
+    case "$out" in
+        *"not found"*|*"command not found"*) skip T14 MEDIA "$(n_ 'nftables firewall')" "$(n_ 'nft not installed')" ;;
+        *) fail T14 MEDIA "$(n_ 'nftables firewall loaded')" \
+               "$(n_ 'rules missing: sudo systemctl restart nightos-firewall')" ;;
+    esac
+fi
+
+printf "$(n_ '\n== Summary ==\n')"
+printf '  PASS=%d  FAIL=%d  SKIP=%d\n' "$PASS" "$FAIL" "$SKIP"
+[ -n "$EXPORT" ] && printf "$(n_ '  report exported to %s\n')" "$EXPORT"
+[ "$FAIL" -eq 0 ] || printf "$(n_ '  failed tests point to a real defect: fix it before using the system\n')"
+if [ "$FAIL" -eq 0 ]; then exit 0; else exit 1; fi

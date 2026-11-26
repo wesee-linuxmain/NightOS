@@ -1,0 +1,31 @@
+#!/bin/bash
+# nightos-save - sincronizza i dati persistenti e mostra lo stato
+set -uo pipefail
+
+# percorsi e colori condivisi (/usr/local/lib/nightos/common.sh)
+for _lib in /usr/local/lib/nightos/common.sh "$(dirname "$0")/lib/nightos-common.sh"; do
+  [ -r "$_lib" ] && . "$_lib" && break
+done
+[ -n "${NIGHTOS_PERSIST:-}" ] || { echo "$(n_ 'ERROR: nightos-common.sh library not found')" >&2; exit 1; }
+
+echo "$(n_ 'Flushing filesystems...')"
+sync
+
+if nightos_persist_active; then
+  dev=$(findmnt -no SOURCE "$NIGHTOS_PERSIST")
+  avail=$(df -h --output=avail "$NIGHTOS_PERSIST" | tail -1 | xargs)
+  printf "$(n_ '%sData synced%s to %s (free space: %s)\n')" "$GREEN" "$N" "$dev" "$avail"
+  echo
+  echo "$(n_ 'Persistent content:')"
+  echo "  /home                  -> $NIGHTOS_PERSIST/home"
+  echo "  system settings -> $NIGHTOS_PERSIST/overlay/upper"
+  echo
+  echo "$(n_ 'The system can now be shut down safely.')"
+else
+  printf "$(n_ '%sTemporary mode%s: the persistent partition is not mounted.\n')" \
+    "$YELLOW" "$N"
+  echo "$(n_ 'Files created in this session will be lost at shutdown.')"
+  echo "$(n_ 'Creating persistence requires a PARTITION of a USB stick:')"
+  echo "$(n_ '  sudo nightos-persist format /dev/sdXN   # ERASES the data on that partition')"
+  echo "$(n_ 'or rewrite the medium with the NightOS image (automatic setup).')"
+fi

@@ -1,0 +1,120 @@
+#!/bin/bash
+# nightos-hw-report - hardware inventory for diagnosis.
+#
+#   nightos-hw-report [--export FILE]
+#
+# Read-only. It collects no user names, personal files, MAC addresses or
+# network contents: only device classes, drivers and firmware.
+set -uo pipefail
+
+for _lib in /usr/local/lib/nightos/common.sh "$(dirname "$0")/lib/nightos-common.sh"; do
+    [ -r "$_lib" ] && . "$_lib" && break
+done
+[ -n "${NIGHTOS_PERSIST:-}" ] || { echo "$(n_ 'ERROR: nightos-common.sh library not found')" >&2; exit 1; }
+
+EXPORT=""
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --export) EXPORT="${2:-}"; [ -n "$EXPORT" ] || { echo "$(n_ 'ERROR: --export requires a file')" >&2; exit 2; }; shift 2 ;;
+        -h|--help) nightos_usage "$0" 2 7; exit 0 ;;
+        *) echo "ERROR: unknown option: $1" >&2; exit 2 ;;
+    esac
+done
+[ -n "$EXPORT" ] && exec > >(tee "$EXPORT") 2>&1
+
+have()  { command -v "$1" >/dev/null 2>&1; }
+hdr()   { printf '\n== %s ==\n' "$*"; }
+field() { printf '  %-22s %s\n' "$1" "$2"; }
+
+printf "$(n_ 'NightOS hw-report - %s\n')" "$(date -Is)"
+field "kernel" "$(uname -r)"
+field "$(n_ 'architecture')" "$(uname -m)"
+
+# ---------------------------------------------------------------- CPU / RAM
+hdr "CPU"
+model=$(awk -F': ' '/^model name/{ print $2; exit }' /proc/cpuinfo)
+flags=$(awk -F': ' '/^flags/{ print $2; exit }' /proc/cpuinfo)
+field "$(n_ 'model')" "${model:-$(n_ 'unknown')}"
+field "$(n_ 'logical cores')" "$(nproc 2>/dev/null || echo '?')"
+case " $flags " in
+    *" avx512f "*) field "$(n_ 'vector')" "AVX-512" ;;
+    *" avx2 "*)    field "$(n_ 'vector')" "AVX2" ;;
+    *" sse2 "*)    field "$(n_ 'vector')" "SSE2 (baseline x86-64)" ;;
+    *)             field "$(n_ 'vector')" "$(n_ 'unknown')" ;;
+esac
+
+hdr "$(n_ 'Memory')"
+field "$(n_ 'total RAM')" "$(awk '/^MemTotal:/{printf "%d MiB", $2/1024}' /proc/meminfo)"
+field "$(n_ 'available RAM')" "$(awk '/^MemAvailable:/{printf "%d MiB", $2/1024}' /proc/meminfo)"
+field "swap" "$(awk '/^SwapTotal:/{printf "%d MiB", $2/1024}' /proc/meminfo)"
+
+# ---------------------------------------------------------------- PCI
+pci() {   # pci <pattern lspci> <etichetta>
+    local out
+    have lspci || { field "$(n_ "$2")" "$(n_ 'lspci not available')"; return 0; }
+    out=$(lspci -nnk 2>/dev/null | grep -A3 -iE "$1" | sed 's/^/    /')
+    [ -n "$out" ] && printf "  %s:\n%s\n" "$(n_ "$2")" "$out" || field "$(n_ "$2")" "$(n_ 'not detected')"
+}
+
+hdr "GPU"
+pci 'vga compatible controller|3d controller|display controller' "graphics adapters"
+# Lo stato (driver KMS, renderer, accelerazione) ha una sola fonte: nightos-gpu.
+if have nightos-gpu; then
+    field "$(n_ 'state')" "$(nightos-gpu --short 2>/dev/null)"
+else
+    field "$(n_ 'state')" "nightos-gpu not available"
+fi
+
+hdr "$(n_ 'Storage')"
+pci 'sata|nvme|raid|ide interface' "storage controllers"
+field "$(n_ 'disks')" "$(lsblk -dno NAME,SIZE,MODEL 2>/dev/null | awk '{ printf "%s(%s) ", $1, $2 }')"
+
+hdr "USB"
+pci 'usb controller' "controller USB"
+field "$(n_ 'USB devices')" "$(lsusb 2>/dev/null | wc -l)"
+have lsusb && lsusb 2>/dev/null | sed 's/^/    /' | head -20
+
+# ---------------------------------------------------------------- rete
+hdr "$(n_ 'Network')"
+pci 'ethernet|network controller' "network adapters"
+field "$(n_ 'interfaces')" "$(ip -o link show 2>/dev/null | awk -F': ' '{ print $2 }' | paste -sd' ' -)"
+have nmcli && { printf '  NetworkManager:\n'; nmcli -t -f DEVICE,TYPE,STATE device 2>/dev/null | sed 's/^/    /'; }
+if have iw; then
+    printf '  Wi-Fi:\n'
+    iw dev 2>/dev/null | awk '/Interface|ssid|channel/ { print "    " $0 }' | head -12
+fi
+have rfkill && { printf '  Radio:\n'; rfkill list 2>/dev/null | sed 's/^/    /'; }
+
+# ---------------------------------------------------------------- audio / bt
+hdr "Audio"
+pci 'audio device|multimedia audio' "audio controllers"
+have aplay && aplay -l 2>/dev/null | sed 's/^/    /'
+field "$(n_ 'audio server')" "$(systemctl is-active pipewire 2>/dev/null || echo "$(n_ 'not running')")"
+
+hdr "Bluetooth"
+if have lsusb && lsusb 2>/dev/null | grep -qi bluetooth; then
+    field "$(n_ 'adapter')" "$(n_ 'USB Bluetooth detected')"
+elif have lspci && lspci 2>/dev/null | grep -qi bluetooth; then
+    field "$(n_ 'adapter')" "$(n_ 'PCI Bluetooth detected')"
+else
+    field "$(n_ 'adapter')" "$(n_ 'not detected')"
+fi
+
+# ---------------------------------------------------------------- firmware
+hdr "$(n_ 'Drivers and firmware')"
+field "$(n_ 'loaded modules')" "$(lsmod 2>/dev/null | awk 'NR>1 { print $1 }' | wc -l)"
+if have dmesg; then
+    miss=$(dmesg 2>/dev/null | grep -i 'firmware' | grep -iE 'failed|not found|missing' | head -20)
+    if [ -n "$miss" ]; then
+        printf "  %s\n" "$(n_ 'missing firmware:')"
+        printf '%s\n' "$miss" | sed 's/^/    /'
+    else
+        field "$(n_ 'firmware')" "$(n_ 'no error reported by the kernel')"
+    fi
+fi
+for d in iwlwifi amdgpu nvidia brcm mediatek intel/sof rtl_nic rtw88 rtw89; do
+    [ -d "/lib/firmware/$d" ] && field "$(n_ 'firmware')" "$(nf_ '%s present' "$d")"
+done
+have lspci && { printf "  %s\n" "$(n_ 'drivers in use:')"; lspci -nnk 2>/dev/null | awk '/Kernel driver in use/ { print "    " $NF }' | sort -u; }
+
+printf "\n%s\n" "$(n_ 'Report generated. No personal data collected.')"

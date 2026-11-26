@@ -1,0 +1,9 @@
+#!/bin/bash
+# nightos-upgrade - alias di nightos-update.
+#
+# Esiste per comodita' (nome usato da altre distribuzioni) ed esegue la stessa
+# implementazione: NON c'e' un secondo sistema di aggiornamento da mantenere.
+#
+#   sudo nightos-upgrade            equivale a  sudo nightos-update
+#   sudo nightos-upgrade --check    equivale a  nightos-update --check
+exec nightos-update "$@"

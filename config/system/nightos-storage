@@ -1,0 +1,301 @@
+#!/bin/bash
+# nightos-storage - space on the NightOS stick
+#
+#   nightos-storage                 summary: partitions, used/free space,
+#                                   personal data, cache, backups
+#   nightos-storage --dirs [PATH]   directories taking the most space
+#   nightos-storage --clean         free space (apt cache, journal, trash,
+#                                   temporary files, old logs)
+#   nightos-storage --grow          grow the persistence to the whole stick
+#                                   (reboot afterwards: the filesystem is grown)
+#
+# No operation touches disks other than the one the system booted from.
+set -uo pipefail
+
+# percorsi, etichette, ricerche dei dispositivi e colori (/usr/local/lib/nightos/common.sh)
+for _lib in /usr/local/lib/nightos/common.sh "$(dirname "$0")/lib/nightos-common.sh"; do
+    [ -r "$_lib" ] && . "$_lib" && break
+done
+[ -n "${NIGHTOS_PERSIST:-}" ] || { echo "$(n_ 'ERROR: nightos-common.sh library not found')" >&2; exit 1; }
+
+h() { printf '\n%s== %s ==%s\n' "$BLUE" "$*" "$N"; }
+ok() { printf '  %sOK%s %s\n' "$GREEN" "$N" "$*"; }
+warn() { printf '  %s!%s %s\n' "$YELLOW" "$N" "$*"; }
+die() { printf '%s%s%s %s\n' "$RED" "$(n_ 'ERROR:')" "$N" "$*" >&2; exit 1; }
+
+PERSIST=$NIGHTOS_PERSIST
+BOOTDEV=$(cat "$NIGHTOS_STATE/boot-device" 2>/dev/null || true)
+SUDO_CMD="sudo"
+
+ACTION=report
+DIRS_PATH=""
+ASSUME=no
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --clean) ACTION=clean ;;
+        --grow) ACTION=grow ;;
+        --dirs) ACTION=dirs; [ $# -gt 1 ] && [ "${2#-}" = "$2" ] && { DIRS_PATH="$2"; shift; } ;;
+        --yes|-y) ASSUME=yes ;;
+        --help|-h) nightos_usage "$0" 2 12; exit 0 ;;
+        *) die "$(nf_ 'unknown option: %s (try --help)' "$1")" ;;
+    esac
+    shift
+done
+
+# "1234M" / "12G" da KiB
+human() {
+    local k=$1
+    if [ "$k" -ge 1048576 ]; then printf '%s,%sG' $(( k / 1048576 )) $(( (k % 1048576) * 10 / 1048576 ))
+    elif [ "$k" -ge 1024 ]; then printf '%sM' $(( k / 1024 ))
+    else printf '%sK' "$k"; fi
+}
+avail_kb() { df -k --output=avail "$1" 2>/dev/null | tail -1 | tr -d ' '; }
+used_kb() { df -k --output=used "$1" 2>/dev/null | tail -1 | tr -d ' '; }
+size_kb() { df -k --output=size "$1" 2>/dev/null | tail -1 | tr -d ' '; }
+# dimensione di una directory in KiB (vuota o assente -> 0)
+du_kb() { [ -e "$1" ] || { echo 0; return; }; du -sk "$1" 2>/dev/null | awk '{print $1}' | tail -1; }
+blocks_kb() { # dimensione in KiB di un dispositivo a blocchi
+    local n; n=$(basename "$1")
+    [ -r "/sys/class/block/$n/size" ] || { echo 0; return; }
+    echo $(( $(cat "/sys/class/block/$n/size") / 2 ))
+}
+parent_disk() {
+    case "$1" in
+        /dev/nvme*|/dev/mmcblk*) printf '%s' "$(echo "$1" | sed 's/p[0-9]*$//')" ;;
+        /dev/sd*|/dev/vd*|/dev/hd*) printf '%s' "$(echo "$1" | sed 's/[0-9]*$//')" ;;
+        *) printf '%s' "$1" ;;
+    esac
+}
+part_num() {
+    case "$1" in
+        /dev/nvme*|/dev/mmcblk*) echo "$1" | sed 's/.*p\([0-9]*\)$/\1/' ;;
+        /dev/sd*|/dev/vd*|/dev/hd*) echo "$1" | sed 's/.*[^0-9]\([0-9]*\)$/\1/' ;;
+        *) echo "" ;;
+    esac
+}
+# dispositivo corrispondente a un'etichetta, anche senza privilegi di root
+label_dev() { nightos_label_device "$1" || true; }
+# scrittura di un intero little-endian a 4 byte nel file $1 all'offset $2.
+# printf emette i byte direttamente nella pipe: passare per una command
+# substitution perderebbe i byte nulli e sfaserebbe la voce di partizione.
+write_le32() {
+    local v=$3
+    printf "\\$(printf '%03o' $(( v & 255 )))\\$(printf '%03o' $(( (v >> 8) & 255 )))\\$(printf '%03o' $(( (v >> 16) & 255 )))\\$(printf '%03o' $(( (v >> 24) & 255 )))" \
+        | dd of="$1" bs=1 seek="$2" conv=notrunc status=none
+}
+
+# ---------------------------------------------------------------- report
+report() {
+    h "$(n_ 'NightOS - storage')"
+    local rel=/etc/nightos-release
+    [ -r "$rel" ] && { . "$rel"; printf '  versione: %s (%s)\n' "${NIGHTOS_VERSION:-?}" "${NIGHTOS_BASE:-?}"; }
+
+    local disk="" part="" dkb=0 pkb=0
+    if [ -n "$BOOTDEV" ] && [ -b "$BOOTDEV" ]; then
+        part=$(parent_disk "$BOOTDEV")
+        dkb=$(blocks_kb "$part")
+        pkb=$(blocks_kb "$BOOTDEV")
+    fi
+
+    h "$(n_ 'Stick partitions')"
+    if [ -n "$part" ] && [ "$dkb" -gt 0 ]; then
+        printf "$(n_ '  device: %s  capacity: %s\n')" "$part" "$(human "$dkb")"
+        lsblk -o NAME,SIZE,FSTYPE,LABEL,MOUNTPOINTS "$part" 2>/dev/null | sed 's/^/    /'
+        local sysdev pdev syssize psize
+        # le etichette MYLINUX-* sono dei supporti creati da MyLinux Portable 0.2
+        sysdev=$(label_dev NIGHTOS-SYS); [ -n "$sysdev" ] || sysdev=$(label_dev MYLINUX-SYS)
+        [ -n "$sysdev" ] || sysdev=$(label_dev NIGHTOS-ESP)
+        pdev=$(label_dev NIGHTOS-PERSIST); [ -n "$pdev" ] || pdev=$(label_dev MYLINUX-PERSIST)
+        [ -n "$sysdev" ] && syssize=$(blocks_kb "$sysdev") || syssize=0
+        [ -n "$pdev" ] && psize=$(blocks_kb "$pdev") || psize=0
+        if [ "$psize" -gt 0 ] && [ "$dkb" -gt 0 ]; then
+            printf "$(n_ '\n  system (boot + Live image): %s\n')" "$(human "$syssize")"
+            printf "$(n_ '  data     (persistence)        : %s  (%s%% of the stick)\n')" \
+                "$(human "$psize")" "$(( psize * 100 / dkb ))"
+            local tail_kb=$(( dkb - psize - syssize ))
+            if [ "$tail_kb" -gt 131072 ]; then
+                warn "$(human "$tail_kb") unused at the end of the stick: 'nightos-storage --grow' to give them to the data partition"
+            fi
+        fi
+    else
+        warn "$(n_ 'not booted from a stick (ISO or special mode): medium size unavailable')"
+    fi
+
+    h "$(n_ 'Usable space')"
+    local root_avail root_used
+    root_avail=$(avail_kb /); root_used=$(used_kb /)
+        # /run/nightos/persist-mode vale 'temp' o 'persistent': senza il confronto
+    # sul contenuto l'overlay risultava "in RAM" anche con la persistenza attiva
+    printf '  root (overlay)  : usati %s, liberi %s%s\n' "$(human "$root_used")" "$(human "$root_avail")" \
+        "$( [ "$(cat /run/nightos/persist-mode 2>/dev/null)" = temp ] && echo " (in RAM)" || echo "" )"
+    if mountpoint -q "$PERSIST" 2>/dev/null; then
+        local total free used pct
+        total=$(size_kb "$PERSIST"); free=$(avail_kb "$PERSIST"); used=$(used_kb "$PERSIST")
+        pct=$(( used * 100 / (total > 0 ? total : 1) ))
+        printf "$(n_ '  data (persist.) : %s used of %s (%s%%), %s free\n')" \
+            "$(human "$used")" "$(human "$total")" "$pct" "$(human "$free")"
+        if [ "$pct" -ge 90 ]; then
+            warn "persistence almost full: use 'nightos-storage --clean' or free personal files"
+        fi
+        printf '  /home           : usati %s\n' "$(human "$(du_kb "$PERSIST/home")")"
+        printf "$(n_ '  system changes (overlay): %s\n')" "$(human "$(du_kb "$PERSIST/overlay/upper")")"
+    else
+        warn "$(n_ 'persistence not active: changes are not saved')"
+    fi
+
+    h "$(n_ 'Space used by cache and temporary files')"
+    local c_apt c_journal c_trash c_tmp c_backup c_log
+    c_apt=$(du_kb /var/cache/apt/archives)
+    c_journal=$(journalctl --disk-usage 2>/dev/null | grep -oE '[0-9.]+[MG]' | head -1)
+    c_trash=$(du_kb "$PERSIST/home/.local/share/Trash")
+    c_tmp=$(du_kb /var/tmp)
+    c_backup=$(du_kb "$PERSIST/rollback")
+    c_log=$(du_kb /var/log)
+    printf '  pacchetti scaricati (/var/cache/apt/archives): %s\n' "$(human "$c_apt")"
+    printf '  journal systemd                             : %s\n' "${c_journal:-0}"
+    printf '  cestino                                     : %s\n' "$(human "$c_trash")"
+    printf '  /var/tmp                                    : %s\n' "$(human "$c_tmp")"
+    printf '  log (/var/log)                              : %s\n' "$(human "$c_log")"
+    printf '  backup and rollback on persistence          : %s\n' "$(human "$c_backup")"
+    [ -d "$PERSIST/rollback" ] && ls -1sh "$PERSIST/rollback" 2>/dev/null | sed -n '2,6p' | sed 's/^/      /'
+
+    h "Suggerimenti"
+    printf "$(n_ '  nightos-storage --dirs /home   largest directories\n')"
+    printf '  %s nightos-storage --clean     libera cache, journal e cestino\n' "$SUDO_CMD"
+    printf "$(n_ '  %s nightos-storage --grow      give the unused space to the data partition\n')" "$SUDO_CMD"
+}
+
+# ---------------------------------------------------------------- pulizia
+clean_space() {
+    [ "$(id -u)" -eq 0 ] || die "root required: use '$SUDO_CMD nightos-storage --clean'"
+    local before after freed
+    before=$( [ -d "$PERSIST" ] && mountpoint -q "$PERSIST" && avail_kb "$PERSIST" || echo 0 )
+    h "$(n_ 'Cleanup')"
+    if [ -d /var/cache/apt/archives ]; then
+        local n; n=$(du_kb /var/cache/apt/archives)
+        apt-get clean >/dev/null 2>&1 && ok "package cache emptied ($(human "$n"))"
+    fi
+    if command -v journalctl >/dev/null 2>&1; then
+        journalctl --vacuum-size=32M >/dev/null 2>&1 && ok "journal reduced to 32M"
+    fi
+    rm -rf /var/tmp/* 2>/dev/null; ok "/var/tmp emptied"
+    local t
+    for t in "${PERSIST:?}"/home/*/.local/share/Trash "${PERSIST:?}/home/.local/share/Trash" /root/.local/share/Trash; do
+        [ -d "$t" ] && { rm -rf "${t:?}"/files/* "${t:?}"/info/* 2>/dev/null; ok "trash emptied: ${t#$PERSIST}"; }
+    done
+    if [ -d "${PERSIST:?}/home" ]; then
+        for t in "${PERSIST:?}"/home/*/.cache/thumbnails "${PERSIST:?}"/home/*/.cache/mozilla; do
+            [ -d "$t" ] && { rm -rf "${t:?}"/* 2>/dev/null; ok "user cache: ${t#$PERSIST}"; }
+        done
+    fi
+    find /var/log -type f -name '*.gz' -delete 2>/dev/null || true
+    find /var/log -type f -name '*.[0-9]' -delete 2>/dev/null || true
+    after=$( [ -d "$PERSIST" ] && mountpoint -q "$PERSIST" && avail_kb "$PERSIST" || echo 0 )
+    freed=$(( after - before ))
+    if [ "$freed" -gt 0 ]; then ok "space recovered: $(human "$freed")"; else ok "$(n_ 'cleanup completed')"; fi
+    df -h "$PERSIST" / 2>/dev/null | sed 's/^/  /'
+}
+
+# ---------------------------------------------------------------- directory
+list_dirs() {
+    local base="${DIRS_PATH:-/home}"
+    [ -d "$base" ] || die "directory not found: $base"
+    h "Largest directories in $base"
+    du -x -k -d 2 "$base" 2>/dev/null | sort -rn | head -20 | while read -r k d; do
+        printf '  %8s  %s\n' "$(human "$k")" "$d"
+    done
+    if [ -d "$PERSIST/overlay/upper" ]; then
+        h "$(n_ 'System changes (overlay) - first 10 paths')"
+        du -x -k -d 3 "$PERSIST/overlay/upper" 2>/dev/null | sort -rn | head -10 | while read -r k d; do
+            printf '  %8s  %s\n' "$(human "$k")" "${d#$PERSIST/overlay/upper}"
+        done
+    fi
+}
+
+# ---------------------------------------------------------------- espansione
+grow() {
+    [ "$(id -u)" -eq 0 ] || die "serve root: usa '$SUDO_CMD nightos-storage --grow'"
+    mountpoint -q "$PERSIST" || die "$(n_ 'persistence is not active: boot from the stick (not in temporary mode)')"
+    local pdev disk num pkb dkb total_sec start_sec last_sec newsize
+    pdev=$(label_dev NIGHTOS-PERSIST)
+    [ -n "$pdev" ] || pdev=$(label_dev MYLINUX-PERSIST)
+    [ -n "$pdev" ] || die "$(n_ 'NIGHTOS-PERSIST partition not found')"
+    disk=$(parent_disk "$pdev")
+    num=$(part_num "$pdev")
+    [ -n "$num" ] || die "cannot determine the partition number of $pdev"
+
+    # sicurezza: si lavora solo sul disco da cui il sistema e' avviato
+    [ -n "$BOOTDEV" ] || die "$(n_ 'unknown boot disk: operation cancelled')"
+    [ "$(parent_disk "$BOOTDEV")" = "$disk" ] || die "$(n_ 'persistence is not on the boot disk: operation cancelled')"
+    case "$disk" in /dev/nvme*|/dev/mmcblk*) die "dispositivi interni NVMe/eMMC esclusi: $disk" ;; esac
+
+    dkb=$(blocks_kb "$disk"); pkb=$(blocks_kb "$pdev")
+    total_sec=$(( dkb * 2 ))          # KiB -> settori da 512 byte
+    last_sec=$(( total_sec - 1 ))
+    start_sec=$(od -An -tu4 -j $(( 446 + (num - 1) * 16 + 8 )) -N 4 "$disk" 2>/dev/null | tr -d ' ')
+    [ -n "${start_sec:-}" ] && [ "$start_sec" -gt 0 ] || die "voce di partizione $num illeggibile su $disk"
+    newsize=$(( last_sec - start_sec + 1 ))
+    cur_sec=$(( pkb * 2 ))
+    free_sec=$(( newsize - cur_sec ))
+
+    h "$(n_ 'Persistent partition growth')"
+    printf '  disco            : %s (%s)\n' "$disk" "$(human "$dkb")"
+    printf "$(n_ '  data partition   : %s (%s)\n')" "$pdev" "$(human "$pkb")"
+    printf '  filesystem       : %s\n' "$(human "$(( $(dumpe2fs -h "$pdev" 2>/dev/null | sed -n 's/^Block count: *//p') * 4 ))")"
+    printf "$(n_ '  unused space     : %s\n')" "$(human "$(( free_sec / 2 ))")"
+
+    if [ "$free_sec" -lt 262144 ]; then
+        ok "$(n_ 'persistence already uses the whole stick')"
+        return 0
+    fi
+
+    cat <<EOF
+
+$(nf_ 'Partition %s of %s will be grown to the end of the disk' "$num" "$disk")
+$(nf_ '(%s in total) and the ext4 filesystem will be grown at the' "$(human $(( newsize / 2 )))")
+$(n_ 'next boot. No file is moved or deleted; data stays where it is.')
+EOF
+    if [ "$ASSUME" != yes ]; then
+        printf "$(n_ 'To confirm type exactly: CRESCI : ')"
+        read -r ans
+        [ "$ans" = "CRESCI" ] || die "$(n_ 'cancelled by the user')"
+    fi
+
+    # si riscrive solo la voce della partizione (64 byte della tabella): l'inizio,
+    # il tipo e le altre voci non cambiano. Il kernel la rilegge al riavvio.
+    local tbl btype
+    tbl=$(mktemp) || die "$(n_ 'mktemp not available')"
+    dd if="$disk" bs=1 skip=446 count=64 of="$tbl" status=none 2>/dev/null || die "$(n_ 'reading the partition table failed')"
+    btype=$(od -An -tu1 -j $(( (num - 1) * 16 + 4 )) -N 1 "$tbl" | tr -d ' ')
+    [ "${btype:-0}" = "131" ] || { rm -f "$tbl"; die "partition $num of type 0x$(printf %02x "${btype:-0}") not handled (0x83 Linux expected)"; }
+    local i o st
+    for i in 1 2 3 4; do
+        [ "$i" -le "$num" ] && continue
+        o=$(( (i - 1) * 16 + 8 ))
+        st=$(od -An -tu4 -j "$o" -N 4 "$tbl" | tr -d ' ')
+        [ "${st:-0}" -eq 0 ] || { rm -f "$tbl"; die "another partition exists after $num: growth cancelled"; }
+    done
+
+    write_le32 "$tbl" $(( (num - 1) * 16 + 8 )) "$start_sec"
+    printf '\xfe\xff\xff' | dd of="$tbl" bs=1 seek=$(( (num - 1) * 16 + 5 )) conv=notrunc status=none
+    write_le32 "$tbl" $(( (num - 1) * 16 + 12 )) "$newsize"
+    dd if="$tbl" of="$disk" bs=1 seek=446 conv=notrunc status=none || { rm -f "$tbl"; die "$(n_ 'writing the partition table failed')"; }
+    rm -f "$tbl"
+    sync
+
+    local check
+    check=$(od -An -tu4 -j $(( 446 + (num - 1) * 16 + 12 )) -N 4 "$disk" | tr -d ' ')
+    [ "${check:-0}" = "$newsize" ] || die "partition table check failed (wrote $newsize, read ${check:-0})"
+
+    touch "$PERSIST/.grow-pending" || die "cannot create the marker in $PERSIST"
+    ok "table updated: the partition now reaches the end of the disk ($(human $(( newsize / 2 ))))"
+    ok "$(n_ 'the filesystem will be grown automatically at the next boot')"
+    printf "$(n_ '\nreboot to complete: %s reboot\n')" "$SUDO_CMD"
+}
+
+case "$ACTION" in
+    report) report ;;
+    clean) clean_space ;;
+    dirs) list_dirs ;;
+    grow) grow ;;
+esac

@@ -1,0 +1,26 @@
+[Desktop Entry]
+Type=Application
+Name=LibreWolf
+GenericName=Web Browser
+GenericName[it]=Browser web
+Comment=Browse the web with LibreWolf
+Comment[it]=Naviga sul web con LibreWolf
+Exec=librewolf %u
+Icon=librewolf
+Terminal=false
+StartupNotify=true
+StartupWMClass=librewolf
+Categories=Network;WebBrowser;Security;
+MimeType=text/html;application/xhtml+xml;x-scheme-handler/http;x-scheme-handler/https;
+
+Actions=new-window;new-private-window;
+
+[Desktop Action new-window]
+Name=New Window
+Name[it]=Nuova finestra
+Exec=librewolf
+
+[Desktop Action new-private-window]
+Name=New Private Window
+Name[it]=Nuova finestra anonima
+Exec=librewolf --private-window %u

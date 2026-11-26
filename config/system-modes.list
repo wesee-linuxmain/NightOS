@@ -1,0 +1,18 @@
+# NightOS - permessi speciali (setuid/setgid) persi estraendo il rootfs senza privilegi.
+# Formato: <modo> <percorso>
+4755 /usr/bin/chfn
+4755 /usr/bin/chsh
+4755 /usr/bin/gpasswd
+4755 /usr/bin/mount
+4755 /usr/bin/newgrp
+4755 /usr/bin/passwd
+4755 /usr/bin/pkexec
+4755 /usr/bin/su
+4755 /usr/bin/sudo
+4755 /usr/bin/umount
+4755 /usr/lib/polkit-1/polkit-agent-helper-1
+4754 /usr/lib/dbus-1.0/dbus-daemon-launch-helper
+2755 /usr/bin/chage
+2755 /usr/bin/expiry
+2755 /usr/sbin/unix_chkpwd
+2775 /var/mail

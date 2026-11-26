@@ -1,0 +1,42 @@
+#!/bin/sh
+# NightOS - applica lo sfondo NightOS a ogni monitor/workspace.
+#
+# Il nome del monitor in xfconf dipende dal driver video (monitor0, Virtual-1,
+# HDMI-1, eDP-1, ...): il file /etc/xdg/xfce4/xfconf/... copre i nomi standard,
+# questo script copre tutto il resto creando le chiavi per il monitor collegato.
+WALL=/usr/share/backgrounds/nightos/wallpaper.png
+[ -f "$WALL" ] || exit 0
+command -v xfconf-query >/dev/null 2>&1 || exit 0
+
+set_wall() {
+    p="$1"
+    xfconf-query -c xfce4-desktop -p "$p" -n -t string -s "$WALL" 2>/dev/null \
+        || xfconf-query -c xfce4-desktop -p "$p" -s "$WALL" 2>/dev/null || true
+    st="${p%/last-image}/image-style"
+    xfconf-query -c xfce4-desktop -p "$st" -n -t int -s 5 2>/dev/null \
+        || xfconf-query -c xfce4-desktop -p "$st" -s 5 2>/dev/null || true
+}
+
+# 1. attende che xfce4-desktop abbia creato le sue proprieta' (max 15 s)
+i=0
+props=""
+while [ "$i" -lt 60 ]; do
+    props=$(xfconf-query -c xfce4-desktop -l 2>/dev/null | grep '/backdrop/.*/last-image' || true)
+    [ -n "$props" ] && break
+    i=$((i + 1))
+    sleep 0.25
+done
+
+# 2. applica a tutte le proprieta' gia' esistenti
+echo "$props" | while read -r p; do
+    [ -n "$p" ] && set_wall "$p"
+done
+
+# 3. crea esplicitamente le chiavi per il monitor collegato (nome da xrandr)
+out=$(xrandr --query 2>/dev/null | awk '/ connected/{print $1; exit}')
+[ -n "$out" ] || out=monitor0
+for ws in 0 1 2 3; do
+    set_wall "/backdrop/screen0/monitor${out}/workspace${ws}/last-image"
+    set_wall "/backdrop/screen0/monitor0/workspace${ws}/last-image"
+done
+exit 0

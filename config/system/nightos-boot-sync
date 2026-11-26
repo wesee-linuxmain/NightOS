@@ -1,0 +1,172 @@
+#!/bin/bash
+# nightos-boot-sync - align kernel and initramfs on the boot partition.
+#
+# The kernel does NOT live in the squashfs: it sits on the NIGHTOS-SYS
+# partition together with GRUB. This script copies the kernel and initramfs of
+# the installed kernel onto the boot partition, keeping the previous version as
+# "slot B" (/boot/vmlinuz.prev, /boot/initrd.img.prev), so the GRUB menu always
+# offers "NightOS - previous version" and rollback is immediate.
+#
+# Usage:
+#   nightos-boot-sync                 # align to the newest installed version
+#   nightos-boot-sync --kernel 6.12.x # align to a specific version
+#   nightos-boot-sync --rollback      # swap slot A and slot B
+#   --yes / --force                   # no questions
+set -Eeuo pipefail
+
+# percorsi, etichette e ricerche dei dispositivi (/usr/local/lib/nightos/common.sh)
+for _lib in /usr/local/lib/nightos/common.sh "$(dirname "$0")/lib/nightos-common.sh"; do
+    [ -r "$_lib" ] && . "$_lib" && break
+done
+[ -n "${NIGHTOS_LABEL_SYS:-}" ] || { echo "$(n_ 'ERROR: nightos-common.sh library not found')" >&2; exit 1; }
+
+MNT=$NIGHTOS_STATE/esp
+MODE=sync
+KVER=""
+ASSUME=no
+FORCE=no
+
+die() { printf "$(n_ '\033[1;31m[boot] ERROR:\033[0m %s\n')" "$*" >&2; exit 1; }
+log() { printf "$(n_ '\033[1;36m[boot]\033[0m %s\n')" "$*"; }
+warn() { printf "$(n_ '\033[1;33m[boot]\033[0m %s\n')" "$*"; }
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --rollback) MODE=rollback ;;
+        --kernel) shift; KVER="${1:-}" ;;
+        --yes|-y) ASSUME=yes ;;
+        --force|-f) FORCE=yes; ASSUME=yes ;;
+        --help|-h) nightos_usage "$0" 2 14; exit 0 ;;
+        *) die "$(nf_ 'unknown option: %s' "$1")" ;;
+    esac
+    shift
+done
+
+[ "$(id -u)" -eq 0 ] || die "root required"
+command -v blkid >/dev/null 2>&1 || die "$(n_ 'blkid not available')"
+
+# --- individua e monta la partizione di avvio -------------------------------
+ESP_DEV=$(nightos_boot_partition || true)
+[ -n "$ESP_DEV" ] || die "partition $NIGHTOS_LABEL_SYS not found.
+Booted from the ISO there is no boot partition to update:
+write the image on a stick (scripts/write-usb.sh) to get updates."
+
+# L'initramfs tiene il supporto montato in sola lettura (e' il mount da cui si
+# legge il squashfs: caricamento progressivo). Un secondo mount in scrittura
+# dello stesso dispositivo non e' possibile - il dispositivo risulta
+# write-protected e il kernel lo monta ro - quindi si rimonta in scrittura il
+# mount esistente e non lo si smonta all'uscita: il sistema ci sta leggendo.
+OWN_MNT=no
+CUR_MNT=$(findmnt -no TARGET --source "$ESP_DEV" 2>/dev/null | head -1)
+mkdir -p "$MNT"
+if [ -n "${CUR_MNT:-}" ]; then
+    mount -o remount,rw "$CUR_MNT" || die "cannot make $ESP_DEV ($CUR_MNT) writable"
+    MNT="$CUR_MNT"
+elif mountpoint -q "$MNT"; then
+    mount -o remount,rw "$MNT" 2>/dev/null || true
+else
+    mount -o rw,noatime "$ESP_DEV" "$MNT" || die "mount di $ESP_DEV fallito"
+    OWN_MNT=yes
+fi
+if [ "$OWN_MNT" = yes ]; then
+    trap 'sync; umount "$MNT" 2>/dev/null || true' EXIT
+else
+    trap 'sync' EXIT
+fi
+
+[ -d "$MNT/boot" ] || die "struttura inattesa su $ESP_DEV (manca /boot)"
+FREE_KB=$(df -k --output=avail "$MNT" | tail -1 | tr -d ' ')
+[ "${FREE_KB:-0}" -gt 65536 ] || die "not enough space on $ESP_DEV (${FREE_KB:-0} KiB free, 64 MiB needed)"
+
+# --- 1. rollback ------------------------------------------------------------
+if [ "$MODE" = rollback ]; then
+    [ -f "$MNT/boot/vmlinuz.prev" ] || die "$(nf_ 'no previous version on %s' "$ESP_DEV")"
+    log "$(n_ 'restoring the previous kernel and initramfs')"
+    cur_ver=$(cat "$MNT/boot/kernel-version" 2>/dev/null || echo "$(n_ 'unknown')")
+    prev_ver=$(cat "$MNT/boot/kernel-version.prev" 2>/dev/null || echo "$(n_ 'unknown')")
+    mv -f "$MNT/boot/vmlinuz" "$MNT/boot/vmlinuz.tmp"
+    if [ -f "$MNT/boot/initrd.img" ]; then
+        mv -f "$MNT/boot/initrd.img" "$MNT/boot/initrd.img.tmp"
+    fi
+    mv -f "$MNT/boot/vmlinuz.prev" "$MNT/boot/vmlinuz"
+    if [ -f "$MNT/boot/initrd.img.prev" ]; then
+        mv -f "$MNT/boot/initrd.img.prev" "$MNT/boot/initrd.img"
+    fi
+    mv -f "$MNT/boot/vmlinuz.tmp" "$MNT/boot/vmlinuz.prev"
+    if [ -f "$MNT/boot/initrd.img.tmp" ]; then
+        mv -f "$MNT/boot/initrd.img.tmp" "$MNT/boot/initrd.img.prev"
+    fi
+    echo "$prev_ver" > "$MNT/boot/kernel-version"
+    echo "$cur_ver" > "$MNT/boot/kernel-version.prev"
+    sync
+    log "ora in uso: $prev_ver   (slot B: $cur_ver)"
+    log "$(n_ 'reboot to use the previous version')"
+    exit 0
+fi
+
+# --- 2. sincronizzazione ----------------------------------------------------
+[ -n "$KVER" ] || KVER=$(ls /lib/modules 2>/dev/null | sort -V | tail -1)
+[ -n "$KVER" ] || die "no kernel installed in /lib/modules"
+[ -f "/boot/vmlinuz-$KVER" ] || die "kernel /boot/vmlinuz-$KVER missing"
+
+esp_ver=$(cat "$MNT/boot/kernel-version" 2>/dev/null || echo "")
+if [ "$esp_ver" = "$KVER" ] && [ "$FORCE" != yes ] && [ -f "$MNT/boot/vmlinuz" ] \
+   && [ -f "$MNT/boot/initrd.img" ]; then
+    log "boot partition already aligned to kernel $KVER"
+    exit 0
+fi
+
+log "kernel to install on the boot partition: $KVER (current: ${esp_ver:-none})"
+log "device: $ESP_DEV   free space: $((FREE_KB / 1024)) MiB"
+if [ "$ASSUME" != yes ]; then
+    printf "$(n_ 'Update the boot files on %s? [Y/n] ')" "$ESP_DEV"
+    read -r ans
+    case "${ans:-s}" in s|S|y|Y|"") ;; *) echo "$(n_ 'cancelled')"; exit 1 ;; esac
+fi
+
+INITRD=$(nightos-mkinitramfs "$KVER" "/var/tmp/initrd-$KVER.img" 2>/dev/null | tail -1)
+[ -n "$INITRD" ] && [ -s "$INITRD" ] || die "costruzione dell'initramfs fallita"
+log "initramfs: $INITRD ($(( $(stat -c %s "$INITRD") / 1024 / 1024 )) MiB)"
+
+knew=$(sha256sum "/boot/vmlinuz-$KVER" | cut -d' ' -f1)
+iout=$(sha256sum "$INITRD" | cut -d' ' -f1)
+
+# slot B: conserva la versione attuale
+if [ -f "$MNT/boot/vmlinuz" ]; then
+    cp -f "$MNT/boot/vmlinuz" "$MNT/boot/vmlinuz.prev"
+    if [ -f "$MNT/boot/initrd.img" ]; then
+        cp -f "$MNT/boot/initrd.img" "$MNT/boot/initrd.img.prev"
+    fi
+    if [ -n "$esp_ver" ]; then echo "$esp_ver" > "$MNT/boot/kernel-version.prev"; fi
+    log "versione precedente conservata (slot B: ${esp_ver:-$(n_ 'unknown')})"
+fi
+
+# Scrittura in due fasi: prima i file .new (verificati), poi la sostituzione.
+# Se la copia o la verifica falliscono, i file di avvio in uso restano quelli
+# di prima: un'interruzione di alimentazione non lascia un kernel troncato su
+# /boot/vmlinuz, cioe' un supporto non avviabile.
+cp -f "/boot/vmlinuz-$KVER" "$MNT/boot/vmlinuz.new" || die "$(n_ 'kernel copy failed')"
+cp -f "$INITRD" "$MNT/boot/initrd.img.new" || die "$(n_ 'initramfs copy failed')"
+sync
+[ "$(sha256sum "$MNT/boot/vmlinuz.new" | cut -d' ' -f1)" = "$knew" ] \
+    || die "$(n_ 'kernel copy is not intact: boot files left unchanged')"
+[ "$(sha256sum "$MNT/boot/initrd.img.new" | cut -d' ' -f1)" = "$iout" ] \
+    || die "$(n_ 'initramfs copy is not intact: boot files left unchanged')"
+gzip -t "$MNT/boot/initrd.img.new" || die "$(n_ 'copied initramfs is not valid: boot files unchanged')"
+
+mv -f "$MNT/boot/vmlinuz.new" "$MNT/boot/vmlinuz" || die "$(n_ 'kernel replacement failed')"
+mv -f "$MNT/boot/initrd.img.new" "$MNT/boot/initrd.img" || die "$(n_ 'initramfs replacement failed')"
+echo "$KVER" > "$MNT/boot/kernel-version"
+sync
+
+# --- 3. verifica ------------------------------------------------------------
+[ "$(sha256sum "$MNT/boot/vmlinuz" | cut -d' ' -f1)" = "$knew" ] || die "kernel in uso diverso da quello copiato"
+[ "$(sha256sum "$MNT/boot/initrd.img" | cut -d' ' -f1)" = "$iout" ] || die "initramfs in uso diverso da quello copiato"
+gzip -t "$MNT/boot/initrd.img" || die "$(n_ 'initramfs in use is not valid')"
+[ -f "$MNT/boot/grub/grub.cfg" ] || warn "grub.cfg missing on $ESP_DEV"
+
+log "kernel e initramfs aggiornati su $ESP_DEV (in uso: $KVER)"
+if [ -f "$MNT/boot/vmlinuz.prev" ]; then
+    log "$(n_ 'previous version kept in /boot/vmlinuz.prev: restore it with')"
+    log "$(n_ '  sudo nightos-update --rollback   (the GRUB menu keeps two entries)')"
+fi

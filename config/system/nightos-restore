@@ -1,0 +1,146 @@
+#!/bin/bash
+# nightos-restore - ripristino controllato di un backup sulla persistenza.
+#
+#   nightos-restore <archivio.tar.zst> [--dry-run] [--yes] [--force]
+#
+# Sicurezza: l'archivio viene ispezionato PRIMA di estrarre. Percorsi assoluti,
+# componenti '..', dispositivi e file speciali vengono rifiutati: un archivio
+# non fidato non puo' scrivere fuori dalla persistenza ne' creare nodi di
+# dispositivo. Senza --yes il ripristino richiede conferma digitata.
+#
+# Il ripristino va eseguito quando lo strato persistente NON e' in uso (avvio
+# con nightos.persistence=off e partizione montata a mano). Con --force si puo'
+# forzare, ma i file aperti potrebbero risultare incoerenti: riavviare subito.
+set -Eeuo pipefail
+
+for _lib in /usr/local/lib/nightos/common.sh "$(dirname "$0")/lib/nightos-common.sh"; do
+    [ -r "$_lib" ] && . "$_lib" && break
+done
+[ -n "${NIGHTOS_PERSIST:-}" ] || { echo "$(n_ 'ERROR: nightos-common.sh library not found')" >&2; exit 1; }
+
+PERSIST=$NIGHTOS_PERSIST
+ORIG_ARGS=("$@")          # servono al riavvio con sudo dopo il parsing
+FORCE=no
+ASSUME=no
+DRY=no
+ARCH=""
+
+usage() {
+    cat <<EOF
+$(n_ 'usage: nightos-restore <archive.tar.zst> [--dry-run] [--yes] [--force]')
+
+  $(n_ '--dry-run   shows what would be restored, without writing anything')
+  $(n_ '--yes       skips the typed confirmation (for deliberate automation)')
+  $(n_ '--force     allows the restore with the persistent layer in use')
+EOF
+}
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --dry-run|--simula) DRY=yes ;;
+        --yes)   ASSUME=yes ;;
+        --force|-f) FORCE=yes ;;
+        -h|--help) usage; exit 0 ;;
+        -*) echo "ERROR: unknown option: $1" >&2; usage >&2; exit 2 ;;
+        *)  [ -z "$ARCH" ] || { echo "$(n_ 'ERROR: one archive at a time')" >&2; exit 2; }
+            ARCH="$1" ;;
+    esac
+    shift
+done
+
+[ -n "$ARCH" ] || { usage >&2; exit 2; }
+[ -f "$ARCH" ] || { echo "ERROR: archive not found: $ARCH" >&2; exit 1; }
+# la simulazione non scrive nulla: non richiede privilegi
+if [ "$DRY" != yes ] && [ "$(id -u)" -ne 0 ]; then
+    exec sudo -- "$0" "${ORIG_ARGS[@]}"
+fi
+
+nightos_persist_active || { echo "$(n_ 'ERROR: persistence not active: mount the partition')" >&2; exit 1; }
+
+if [ "$DRY" != yes ] && [ "$FORCE" != yes ] && \
+   [ "$(cat /run/nightos/persist-mode 2>/dev/null)" = persistent ]; then
+    cat >&2 <<'EOF'
+$(n_ 'ERROR: the system is using the persistent layer.')
+  $(n_ 'Reboot choosing the no-persistence mode, mount the partition')
+  $(n_ 'and run the command again. Otherwise use --force and reboot right after.')
+EOF
+    exit 1
+fi
+
+WORK=$(mktemp -d "${TMPDIR:-/tmp}/nightos-restore.XXXXXX")
+trap 'rm -rf "$WORK"' EXIT
+
+# ---------------------------------------------------------------- integrita'
+if [ -f "$ARCH.sha256" ]; then
+    echo "$(n_ 'verifying the checksum...')"
+    ( cd "$(dirname "$ARCH")" && sha256sum -c "$(basename "$ARCH").sha256" ) \
+        || { echo "$(n_ 'ERROR: checksum mismatch: archive damaged')" >&2; exit 1; }
+else
+    echo "$(n_ 'WARNING: no .sha256 file next to the archive')"
+fi
+
+echo "$(n_ 'reading the file list...')"
+tar --zstd -tvf "$ARCH" > "$WORK/list.txt" 2>"$WORK/tar.err" \
+    || { echo "$(n_ 'ERROR: archive unreadable (format or corruption):')" >&2; cat "$WORK/tar.err" >&2; exit 1; }
+
+# ------------------------------------------------------- elenco e validazione
+# Formato di tar -tv: <modo> <utente/gruppo> <dimensione> <data> <nome>
+awk '{ $1=$2=$3=$4=$5=""; sub(/^ +/, ""); print }' "$WORK/list.txt" > "$WORK/names.txt"
+
+bad=0
+while IFS= read -r entry; do
+    [ -n "$entry" ] || continue
+    case "/$entry/" in
+        *"/../"*) echo "  REJECTED (path with '..'): $entry" >&2; bad=1 ;;
+    esac
+    case "$entry" in
+        /*) echo "  RIFIUTATO (percorso assoluto): $entry" >&2; bad=1 ;;
+    esac
+done < "$WORK/names.txt"
+
+while IFS= read -r line; do
+    case "$line" in
+        b*|c*) echo "  $(nf_ 'REFUSED (block/character device): %s' "$line")" >&2; bad=1 ;;
+    esac
+done < "$WORK/list.txt"
+
+[ "$bad" -eq 0 ] || { echo "$(n_ 'ERROR: unsafe archive: restore cancelled')" >&2; exit 1; }
+
+files=$(wc -l < "$WORK/names.txt")
+bytes=$(awk '{ s += $3 } END { print s + 0 }' "$WORK/list.txt" 2>/dev/null || echo 0)
+echo "contenuto: $files voci, $((bytes / 1024 / 1024)) MiB decompressi"
+echo "prime voci:"
+head -5 "$WORK/names.txt" | sed 's/^/  /'
+
+# ---------------------------------------------------------------- spazio
+free_kb=$(df -k --output=avail "$PERSIST" | tail -1 | tr -d ' ')
+need_kb=$(( bytes / 1024 + 262144 ))     # dati + 256 MiB di margine
+if [ "$free_kb" -lt "$need_kb" ]; then
+    echo "ERROR: not enough space on $PERSIST: $((free_kb / 1024)) MiB free, $((need_kb / 1024)) MiB needed" >&2
+    exit 1
+fi
+echo "space: $((free_kb / 1024)) MiB free, $((need_kb / 1024)) MiB required"
+
+if [ "$DRY" = yes ]; then
+    echo
+    echo "$(n_ 'DRY RUN: no file was written.')"
+    echo "The real restore would extract $files entries into $PERSIST."
+    exit 0
+fi
+
+# ---------------------------------------------------------------- conferma
+if [ "$ASSUME" != yes ]; then
+    echo
+    echo "$(nf_ 'The files in %s will be overwritten by the archive contents.' "$PERSIST")"
+    printf "$(n_ 'Type RESTORE to continue: ')"
+    read -r ans
+    [ "$ans" = "RESTORE" ] || { echo "$(n_ 'cancelled: nothing changed')"; exit 1; }
+fi
+
+echo "ripristino di $ARCH in $PERSIST"
+# --delay-directory-restore: i permessi delle directory si applicano alla fine,
+#   cosi' un archivio con permessi restrittivi non blocca l'estrazione in corso
+# --no-overwrite-dir: la directory di destinazione mantiene i propri permessi
+tar --zstd -xpf "$ARCH" -C "$PERSIST" --delay-directory-restore --no-overwrite-dir
+sync
+echo "$(n_ 'completed. Reboot to use the restored data.')"

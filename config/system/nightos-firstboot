@@ -1,0 +1,221 @@
+#!/bin/bash
+# nightos-firstboot - first configuration: language and user account.
+#
+# Runs once, before the display manager (nightos-firstboot.service,
+# Before=lightdm). It does not invent an authentication system: it uses
+# useradd and chpasswd, i.e. shadow and PAM like any Debian.
+#
+# Language: the wizard asks for English or Italian *before* the account is
+# created, then applies the choice to locale, keyboard, console, XFCE session
+# and system messages. English is the default (pressing Enter keeps it) and the
+# choice is stored in /var/lib/nightos/language, which lives in the overlay:
+# on a persistent stick it survives reboots, so the question is asked once.
+#
+# The messages are compiled into this script in both languages: the wizard runs
+# before any session exists, so it cannot depend on a session locale.
+#
+# Idempotence: the marker /var/lib/nightos/user lives in the overlay, so it
+# survives on the persistent partition. If it exists the account already exists
+# and nothing is touched. Without persistence the marker does not survive a
+# reboot and the wizard runs again, which is the correct behaviour.
+#
+# Console: reads from /dev/tty1 (the monitor) and mirrors messages to
+# /dev/ttyS0 when present, so a headless boot stays observable.
+set -u
+
+MARK=/var/lib/nightos/user
+LANG_FILE=/var/lib/nightos/language
+MINLEN=8
+# supplementary groups of the desktop user: XFCE, audio, network, printing,
+# bluetooth and administration (sudo)
+LIVE_GROUPS=audio,video,plugdev,netdev,lp,scanner,bluetooth,adm,systemd-journal,sudo
+
+# ---------------------------------------------------------------- console
+if [ ! -t 0 ]; then
+    CON=/dev/tty1
+    exec 0<>"$CON" 1>&0 2>&1 || { echo "nightos-firstboot: $CON non accessibile" >&2; exit 1; }
+fi
+SERIAL=""
+if [ -e /dev/ttyS0 ] && [ "$(tty 2>/dev/null)" != "/dev/ttyS0" ]; then
+    SERIAL=/dev/ttyS0
+fi
+say() {
+    printf '%s\n' "$*"
+    [ -n "$SERIAL" ] && printf '%s\n' "$*" > "$SERIAL" 2>/dev/null
+    return 0
+}
+ask() {
+    printf '%s' "$1"
+    [ -n "$SERIAL" ] && printf '%s' "$1" > "$SERIAL" 2>/dev/null
+    return 0
+}
+
+# ---------------------------------------------------------------- lingua
+L=en
+# t TESTO_INGLESE TESTO_ITALIANO
+t() { if [ "$L" = it ]; then printf '%b' "$2"; else printf '%b' "$1"; fi; }
+# tf FORMATO_INGLESE FORMATO_ITALIANO ARGOMENTI...
+tf() {
+    local f
+    if [ "$L" = it ]; then f=$2; else f=$1; fi
+    shift 2
+    printf "$f" "$@"
+}
+
+choose_language() {
+    say ""
+    say "  NightOS - first setup"
+    say "  ---------------------"
+    say ""
+    say "  Language / Lingua:"
+    say "    1) English"
+    say "    2) Italiano"
+    ask "  Choice / Scelta [1]: "
+    read -r ans || ans=""
+    case "$ans" in
+        2|it|IT|It|Italiano|italiano) L=it ;;
+        *)                            L=en ;;
+    esac
+    say ""
+}
+
+apply_language() {
+    local loc kb
+    if [ "$L" = it ]; then loc=it_IT.UTF-8; kb=it
+    else                   loc=en_US.UTF-8; kb=us; fi
+
+    # locale di sistema: LANG per formati di data/ora e ordinamento, LC_ALL per
+    # una coerenza totale dei messaggi e delle applicazioni.
+    install -d -m 0755 /etc/default /var/lib/nightos
+    printf 'LANG=%s\nLC_ALL=%s\n' "$loc" "$loc" > /etc/default/locale
+    printf 'LANG=%s\nCODE=%s\n' "$loc" "$loc" > /etc/locale.conf
+    printf '%s\n' "$L" > "$LANG_FILE"
+    chmod 0644 "$LANG_FILE"
+
+    # tastiera coerente con la lingua scelta (modificabile da Impostazioni)
+    cat > /etc/default/keyboard <<EOF
+XKBMODEL="pc105"
+XKBLAYOUT="$kb"
+XKBVARIANT=""
+XKBOPTIONS="grp:alt_shift_toggle"
+BACKSPACE="guess"
+EOF
+
+    # marcatore sul root della partizione persistente: il menu GRUB lo legge
+    # per mostrare le voci nella stessa lingua (non c'e' sessione, li').
+    if [ -d /run/nightos/persist ] && mountpoint -q /run/nightos/persist 2>/dev/null; then
+        rm -f /run/nightos/persist/NIGHTOS-LANG-IT
+        if [ "$L" = it ]; then : > /run/nightos/persist/NIGHTOS-LANG-IT; fi
+    fi
+    sync
+    return 0
+}
+
+# ---------------------------------------------------------------- gia' fatto
+if [ -f "$MARK" ]; then
+    if [ -r "$LANG_FILE" ]; then
+        [ "$(sed -n '1s/[[:space:]]//g;p' "$LANG_FILE")" = it ] && L=it
+    fi
+    say "$(tf 'account already set up (user %s)' 'account gia'"'"' inizializzato (utente %s)' "$(cat "$MARK" 2>/dev/null)")"
+    exit 0
+fi
+
+# ---------------------------------------------------------------- wizard
+choose_language
+say "$(t '  NightOS - first setup' '  NightOS - prima configurazione')"
+say "$(t '  ---------------------' '  ------------------------------')"
+say "$(t '  Create your personal account. User name and password are saved on' '  Creazione dell'"'"'account personale. Nome utente e password vengono')"
+say "$(t '  the persistent partition of the USB stick.' '  salvati nella partizione persistente della chiavetta.')"
+say ""
+
+# rootfs carried over from a previous version: a uid 1000 user already exists.
+# In that case it is adopted (same uid, same home) and only the password is
+# asked, instead of creating a second account.
+EXISTING=$(awk -F: '$3 == 1000 { print $1; exit }' /etc/passwd 2>/dev/null)
+USER_NAME=""
+if [ -n "${EXISTING:-}" ]; then
+    say "$(tf '  Existing account found: %s' '  Account esistente trovato: %s' "$EXISTING")"
+    USER_NAME=$EXISTING
+else
+    while :; do
+        ask "$(t 'User name: ' 'Nome utente: ')"
+        read -r USER_NAME || exit 1
+        if ! printf '%s' "${USER_NAME:-}" | grep -qE '^[a-z][a-z0-9_-]{2,31}$'; then
+            say "$(t '  Use 3-32 characters: lowercase letters, digits, ""_"" or ""-"", starting with a letter.' '  Usare 3-32 caratteri: lettere minuscole, cifre, ""_"" o ""-"", iniziando con una lettera.')"
+            continue
+        fi
+        case "$USER_NAME" in
+            root|daemon|bin|sys|sync|games|man|lp|mail|news|uucp|proxy|backup|list|irc|gnats|nobody|systemd|messagebus|lightdm|polkitd)
+                say "$(t '  Reserved system name: choose another one.' '  Nome riservato dal sistema: sceglierne un altro.')"
+                continue ;;
+        esac
+        if getent passwd "$USER_NAME" >/dev/null 2>&1; then
+            say "$(t '  User already exists: choose another one.' '  Utente gia'"'"' esistente: sceglierne un altro.')"
+            continue
+        fi
+        break
+    done
+fi
+
+while :; do
+    ask "$(t 'Password: ' 'Password: ')"
+    stty -echo 2>/dev/null
+    read -r P1 || { stty echo 2>/dev/null; exit 1; }
+    stty echo 2>/dev/null
+    say ""
+    if [ "${#P1}" -lt "$MINLEN" ]; then
+        say "$(tf '  At least %s characters.' '  Almeno %s caratteri.' "$MINLEN")"
+        continue
+    fi
+    ask "$(t 'Repeat the password: ' 'Ripeti la password: ')"
+    stty -echo 2>/dev/null
+    read -r P2 || { stty echo 2>/dev/null; exit 1; }
+    stty echo 2>/dev/null
+    say ""
+    if [ "$P1" != "$P2" ]; then
+        say "$(t '  The two passwords do not match.' '  Le due password non coincidono.')"
+        continue
+    fi
+    break
+done
+
+# ---------------------------------------------------------------- creazione
+say "$(tf '  Creating account %s...' '  Creazione dell'"'"'account %s...' "$USER_NAME")"
+if [ -z "${EXISTING:-}" ]; then
+    # explicit primary group: 1000 when free, otherwise a free one (an existing
+    # group with the same name is reused instead of making useradd fail)
+    getent group "$USER_NAME" >/dev/null || {
+        groupadd -g 1000 "$USER_NAME" 2>/dev/null || groupadd "$USER_NAME"
+    }
+    useradd -m -u 1000 -g "$USER_NAME" -s /bin/bash -c "NightOS" \
+        -G "$LIVE_GROUPS" "$USER_NAME" \
+        || { say "$(t '  ERROR: account creation failed.' '  ERRORE: creazione dell'"'"'utente non riuscita.')"; exit 1; }
+else
+    usermod -aG "$LIVE_GROUPS" "$USER_NAME" 2>/dev/null || true
+fi
+# the password only travels on stdin: never in argv, never in logs
+printf '%s:%s\n' "$USER_NAME" "$P1" | chpasswd \
+    || { say "$(t '  ERROR: password not set.' '  ERRORE: password non impostata.')"; exit 1; }
+unset P1 P2
+
+# language of the account: system settings, desktop session and user folders
+apply_language
+if command -v xdg-user-dirs-update >/dev/null 2>&1; then
+    install -d -o "$USER_NAME" -g "$USER_NAME" -m 0700 "/home/$USER_NAME/.config"
+    printf '%s\n' "$( [ "$L" = it ] && echo it_IT.UTF-8 || echo en_US.UTF-8 )" \
+        > "/home/$USER_NAME/.config/user-dirs.locale"
+    chown "$USER_NAME:$USER_NAME" "/home/$USER_NAME/.config/user-dirs.locale" 2>/dev/null || true
+    su - "$USER_NAME" -c "xdg-user-dirs-update" >/dev/null 2>&1 || true
+fi
+
+install -d -m 0755 /var/lib/nightos
+printf '%s\n' "$USER_NAME" > "$MARK.tmp" && mv -f "$MARK.tmp" "$MARK" \
+    || { say "$(t "  ERROR: cannot save the state in $MARK" "  ERRORE: impossibile salvare lo stato in $MARK")"; exit 1; }
+chmod 0644 "$MARK"
+sync
+
+say ""
+say "$(tf '  Account %s created. The system starts the desktop:' '  Account %s creato. Il sistema avvia il desktop:' "$USER_NAME")"
+say "$(t '  sign in with the password you chose.' '  accedi con la password scelta.')"
+say ""
+exit 0

@@ -1,0 +1,73 @@
+# NightOS - moduli che l'initramfs deve contenere
+#
+# Sorgente unica: usata da scripts/mk-initramfs.sh (build) e da
+# nightos-mkinitramfs (ricostruzione dopo un aggiornamento del kernel).
+# Una riga per modulo, come lo nomina modprobe; i commenti sono ignorati.
+#
+# Perche' questi e non altri: l'initramfs deve poter montare il supporto Live,
+# lo squashfs e la persistenza senza dipendere dal rootfs. Tutto il resto lo
+# carica udev dal sistema una volta completato lo switch_root. Ogni modulo
+# aggiunto qui costa spazio in RAM (l'initramfs viene scompattato in un tmpfs):
+# niente driver grafici, audio, Bluetooth o filesystem non usati all'avvio.
+
+# --- bus USB: controller, storage di massa, input ---------------------------
+# xhci per USB 3.x/USB4, ehci per USB 2.0, ohci/uhci per le porte USB 1.1.
+usbcore
+usb-common
+xhci-hcd
+xhci-pci
+ehci-hcd
+ehci-pci
+ohci-hcd
+ohci-pci
+uhci-hcd
+usb-storage
+uas
+
+# --- storage: USB, SATA, NVMe, lettori ottici ------------------------------
+scsi_mod
+sd_mod
+sr_mod
+cdrom
+libata
+ahci
+libahci
+nvme
+nvme-core
+
+# --- virtualizzazione (macchine virtuali, test automatici) -----------------
+virtio
+virtio_ring
+virtio_pci
+virtio_blk
+
+# --- filesystem dell'avvio -------------------------------------------------
+# isofs serve all'avvio della ISO (il supporto Live e' iso9660): senza il modulo
+# il kernel non puo' montare /dev/sr0 e l'immagine ottica non parte.
+squashfs
+overlay
+loop
+isofs
+ext4
+jbd2
+mbcache
+crc16
+crc32c
+libcrc32c
+vfat
+fat
+nls_ascii
+nls_cp437
+nls_iso8859-1
+nls_utf8
+
+# --- input: tastiera e mouse, anche nella shell di recupero -----------------
+# hid + usbhid + hid-generic: senza hid-generic il dispositivo USB viene
+# riconosciuto ma nessun driver lo gestisce (nessun /dev/input/event*).
+# evdev serve ai client grafici; atkbd/psmouse alle tastiere PS/2 dei portatili.
+hid
+usbhid
+hid-generic
+evdev
+atkbd
+psmouse

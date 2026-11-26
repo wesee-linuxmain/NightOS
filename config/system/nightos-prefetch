@@ -1,0 +1,84 @@
+#!/bin/bash
+# nightos-prefetch - progressive caching of the system image.
+#
+# The system is not copied into RAM: the squashfs is mounted from the medium
+# and blocks are read when needed. This command brings the everyday components
+# into the page cache and, in RAM Mode, the rest of the image, with the lowest
+# I/O priority (systemd unit with IOSchedulingClass=idle): it never blocks boot
+# or the desktop, and it stops when free memory falls below the threshold. The
+# cache stays reclaimable by the kernel.
+#
+#   nightos-prefetch          hot components; in RAM Mode also the image
+#   nightos-prefetch --hot    hot components only (USB mode)
+#   nightos-prefetch --full   the full image only
+#
+# State in /run/nightos/prefetch-state: running | hot | done | partial | off
+set -uo pipefail
+
+SQUASH_MNT=/run/nightos/squashfs
+IMAGE=/run/nightos/medium/system/nightos.squashfs
+LIST=/usr/share/nightos/prefetch.list
+STATE=/run/nightos/prefetch-state
+CHUNK_MB=64                                # letti 64 MiB per volta, poi controllo
+MIN_AVAIL_MB="${NIGHTOS_PREFETCH_MIN_MB:-512}"
+
+MODE=auto
+case "${1:-}" in
+    --hot)  MODE=hot ;;
+    --full) MODE=full ;;
+    -h|--help) nightos_usage "$0" 2 15; exit 0 ;;
+    '') : ;;
+    *) echo "ERROR: unknown option: $1" >&2; exit 2 ;;
+esac
+
+# senza squashfs montato (avvio non NightOS) non c'e' nulla da fare
+[ -d "$SQUASH_MNT" ] || { echo "off" > "$STATE" 2>/dev/null; exit 0; }
+echo "running" > "$STATE"
+# se il servizio viene fermato (spegnimento, timeout, segnale) lo stato non deve
+# restare "running": la cache e' parziale e chi lo legge deve saperlo.
+trap 'echo "partial" > "$STATE" 2>/dev/null' TERM INT HUP
+
+avail_mb() { awk '/^MemAvailable:/{print int($2/1024)}' /proc/meminfo 2>/dev/null || echo 0; }
+
+# 1. componenti caldi: i file che l'avvio della sessione legge subito.
+#    L'elenco e' generato alla build (solo percorsi esistenti) e contiene
+#    poche decine di file: pochi MiB, letti in millisecondi.
+hot() {
+    [ -r "$LIST" ] || return 0
+    local p n=0
+    while IFS= read -r p; do
+        [ -n "$p" ] || continue
+        [ -f "$SQUASH_MNT/$p" ] || continue
+        if cat "$SQUASH_MNT/$p" >/dev/null 2>&1; then n=$((n + 1)); fi
+    done < "$LIST"
+    echo "componenti caldi in cache: $n"
+}
+
+# 2. immagine completa: leggere il file di appoggio riempie la cache che il loop
+#    device usa per il squashfs (stessi blocchi, nessuna decompressione).
+#    Si ferma se la memoria disponibile scende sotto la soglia.
+full() {
+    [ -r "$IMAGE" ] || { echo "image not readable: $IMAGE"; return 0; }
+    local size pos=0 avail
+    size=$(stat -c %s "$IMAGE" 2>/dev/null || echo 0)
+    while [ "$pos" -lt "$size" ]; do
+        avail=$(avail_mb)
+        if [ "$avail" -lt "$MIN_AVAIL_MB" ]; then
+            echo "$(nf_ 'stopped at %s MiB: %s MiB available (< %s MiB)' "$((pos / 1024 / 1024))" "$avail" "$MIN_AVAIL_MB")"
+            return 1
+        fi
+        dd if="$IMAGE" of=/dev/null bs=4M skip=$((pos / 1024 / 1024 / 4)) count=$((CHUNK_MB / 4)) \
+           status=none 2>/dev/null || return 1
+        pos=$((pos + CHUNK_MB * 1024 * 1024))
+    done
+    echo "system image in cache: $((size / 1024 / 1024)) MiB"
+}
+
+hot
+
+if [ "$MODE" = "auto" ] && [ "$(cat /run/nightos/boot-mode 2>/dev/null)" = "ram" ]; then
+    if full; then echo "done" > "$STATE"; else echo "partial" > "$STATE"; fi
+else
+    echo "hot" > "$STATE"
+fi
+exit 0

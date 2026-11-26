@@ -1,0 +1,674 @@
+#!/bin/busybox sh
+# NightOS - initramfs /init
+# ---------------------------------------------------------------
+# 1. monta i pseudo-filesystem
+# 2. carica i moduli necessari (USB, storage, filesystem, input)
+# 3. individua il supporto Live (partizione con LABEL=NIGHTOS-SYS)
+# 4. monta il sistema squashfs dal supporto: i blocchi vengono letti quando
+#    servono e restano in page cache (caricamento progressivo, nightos-prefetch)
+# 5. costruisce un root overlay (tmpfs, oppure la partizione persistente)
+# 6. monta /home dalla persistenza (se disponibile)
+# 7. switch_root
+# Nessuna operazione distruttiva: in caso di errore si apre una shell di recupero.
+#
+# Regole di rilevamento (perche' il codice e' scritto cosi'):
+#  * il supporto si cerca per ETICHETTA (blkid) prima e per CONTENUTO poi;
+#  * la ricerca per contenuto tocca solo dispositivi USB, ottici o dichiarati
+#    rimovibili dal firmware: il disco interno non viene mai montato, quindi
+#    non compaiono piu' errori exFAT/NTFS su partizioni estranee;
+#  * ogni mount usa il tipo di filesystem letto da blkid, mai l'autodetect
+#    (l'autodetect fa provare al kernel tutti i driver, uno per uno);
+#  * nessun nome rigido (/dev/sda, /dev/sdb): solo etichette e classi sysfs;
+#  * l'attesa e' limitata nel tempo (BOOT_TIMEOUT) e riprova solo finche' i
+#    dispositivi USB non sono enumerati.
+# ---------------------------------------------------------------
+set -u
+
+# Parametri predefiniti (sovrascrivibili dalla cmdline)
+MEDIUM="LABEL=NIGHTOS-SYS"
+PERSIST="LABEL=NIGHTOS-PERSIST"
+# Compatibilita' con i supporti creati da MyLinux Portable 0.2: se l'etichetta
+# nuova non c'e' si cerca quella vecchia (nessun dato viene perso, il supporto
+# viene riconosciuto e la persistenza riusata).
+MEDIUM_LEGACY="LABEL=MYLINUX-SYS"
+PERSIST_LEGACY="LABEL=MYLINUX-PERSIST"
+# L'immagine ISO ha un'etichetta di volume propria: riconoscerla per etichetta
+# evita di dover montare il lettore ottico solo per capire cosa contiene.
+MEDIUM_ISO="LABEL=NIGHTOS_ISO"
+RAM_MODE="auto"        # auto | yes | no
+PERSIST_MODE="auto"    # auto | off | required
+VERBOSE=0
+RUN_FSCK=0             # 0=nessun controllo 1=controllo in sola lettura 2=riparazione
+RESCUE=0
+ALLOW_INTERNAL=0       # nightos.internal=1: consenti anche dischi non rimovibili
+BOOT_TIMEOUT=40        # secondi di attesa del supporto (USB lente comprese)
+PERSIST_WAIT=25        # secondi di attesa della partizione persistente (USB lente)
+RETRY_TIMEOUT=60       # secondo tentativo, dopo la diagnostica (supporto ricollegato)
+
+STATE=/run/nightos
+LOG=$STATE/boot.log
+
+# esito della ricerca del supporto (variabili globali: find_medium non gira in
+# una subshell, cosi' il tipo di filesystem trovato resta disponibile)
+MEDIUM_DEV=""
+MEDIUM_FS=""
+
+export PATH=/bin:/sbin:/usr/bin:/usr/sbin
+
+# I messaggi vanno sulla console principale e, se presente, anche sulla seriale:
+# senza questo, un avvio che si blocca prima di systemd e' invisibile via seriale.
+_serial() {
+  if [ -e /dev/ttyS0 ]; then printf '%s\n' "$1" > /dev/ttyS0 2>/dev/null || true; fi
+  return 0
+}
+_log()  { if [ -d "$STATE" ]; then echo "$1" >> "$LOG" 2>/dev/null || true; fi; return 0; }
+msg()  { printf '\033[1;36m[nightos]\033[0m %s\n' "$*"; _serial "[nightos] $*"; _log "$*"; }
+warn() { printf '\033[1;33m[nightos] ATTENZIONE:\033[0m %s\n' "$*"; _serial "[nightos] ATTENZIONE: $*"; _log "ATTENZIONE: $*"; }
+err()  { printf '\033[1;31m[nightos] ERRORE:\033[0m %s\n' "$*"; _serial "[nightos] ERRORE: $*"; _log "ERRORE: $*"; }
+dbg()  { [ "$VERBOSE" = 1 ] && msg "debug: $*"; return 0; }
+
+rescue_shell() {
+  err "$1"
+  echo
+  echo "Il sistema non puo' proseguire. Non e' stata eseguita alcuna operazione distruttiva."
+  echo "Comandi utili:  blkid | lsblk | cat $LOG"
+  echo "Diagnostica del supporto:  blkid -p /dev/sdX1; ls /sys/class/block; dmesg | tail"
+  echo "Se tastiera o mouse USB non rispondono provare un'altra porta (meglio USB 2.0)."
+  echo "Per riprovare un avvio normale: riavviare con il supporto inserito."
+  echo "Per tornare al menu GRUB: premere Ctrl+Alt+Canc."
+  echo
+  # Se il sistema e' stato avviato con una console seriale, si apre una shell
+  # anche li': senza monitor (o in test automatici) e' l'unico accesso possibile.
+  if grep -q 'console=ttyS0' /proc/cmdline 2>/dev/null && [ -c /dev/ttyS0 ]; then
+    echo "Shell di recupero disponibile anche sulla console seriale (ttyS0)."
+    _serial "Shell di recupero su ttyS0. Comandi utili: blkid, lsblk, cat $LOG"
+    setsid /bin/sh -i </dev/ttyS0 >/dev/ttyS0 2>&1 &
+  fi
+  exec /bin/sh -i
+}
+
+# ---------------------------------------------------------------- 1. base
+mkdir -p /proc /sys /dev /run /tmp /newroot
+mount -t proc     proc     /proc
+mount -t sysfs    sysfs    /sys
+mount -t devtmpfs devtmpfs /dev 2>/dev/null || mount -t tmpfs tmpfs /dev
+mkdir -p /dev/pts /dev/shm
+mount -t devpts devpts /dev/pts 2>/dev/null
+mount -t tmpfs  -o mode=1777,nosuid,nodev tmpfs /dev/shm 2>/dev/null
+mount -t tmpfs  -o mode=0755 tmpfs /run
+mkdir -p "$STATE"
+: > "$LOG"
+msg "NightOS - avvio"
+
+# ---------------------------------------------------------------- cmdline
+for arg in $(cat /proc/cmdline); do
+  case "$arg" in
+    # i prefissi "mylinux.*" sono accettati per compatibilita' con la 0.2
+    nightos.medium=*|mylinux.medium=*)           MEDIUM="${arg#*.medium=}" ; MEDIUM_DEV="" ;;
+    nightos.persistence=*|mylinux.persistence=*) PERSIST_MODE="${arg#*.persistence=}" ;;
+    nightos.persist=*|mylinux.persist=*)         PERSIST="${arg#*.persist=}" ;;
+    nightos.ram=*|mylinux.ram=*)                 RAM_MODE="${arg#*.ram=}" ;;
+    nightos.waitusb=*|mylinux.waitusb=*)         BOOT_TIMEOUT="${arg#*.waitusb=}" ;;
+    nightos.retry=*|mylinux.retry=*)             RETRY_TIMEOUT="${arg#*.retry=}" ;;
+    nightos.internal=1|mylinux.internal=1)       ALLOW_INTERNAL=1 ;;
+    nightos.fsck=1|mylinux.fsck=1)               RUN_FSCK=1 ;;
+    nightos.fsck=repair|mylinux.fsck=repair)     RUN_FSCK=2 ;;
+    nightos.rescue=1|mylinux.rescue=1)           RESCUE=1 ;;
+    nightos.verbose=1|nightos.debug|mylinux.verbose=1|mylinux.debug) VERBOSE=1 ;;
+  esac
+done
+msg "supporto=$MEDIUM persistenza=$PERSIST ram=$RAM_MODE persist_mode=$PERSIST_MODE"
+
+[ "$RESCUE" = 1 ] && rescue_shell "modalita' recupero richiesta da cmdline (nightos.rescue=1)"
+
+# ---------------------------------------------------------------- 2. moduli
+# I moduli servono PRIMA della ricerca del supporto: senza xHCI/EHCI e
+# usb-storage la chiavetta non esiste nemmeno in /dev, e senza usbhid +
+# hid-generic la tastiera USB non funziona nella shell di recupero.
+KVER=$(uname -r)
+mod_loaded() {
+  # in /proc/modules i trattini del nome file diventano underscore
+  grep -q "^$(printf '%s' "$1" | tr '-' '_') " /proc/modules 2>/dev/null
+}
+
+# Moduli indispensabili: si caricano per nome (con le dipendenze) per avere un
+# errore chiaro per ciascuno. Se modules.dep non c'e' si usa /modules.list,
+# l'elenco assoluto dei file .ko generato alla build: non e' una tabella di
+# dipendenze, e per questo modules.dep ha sempre la precedenza.
+CRITICAL="usbcore usb-common xhci-pci ehci-pci ohci-pci uhci-hcd \
+usb-storage uas sd_mod sr_mod cdrom \
+hid usbhid hid-generic evdev \
+squashfs overlay loop ext4 vfat fat nls_cp437 nls_iso8859-1 nls_ascii"
+
+if [ -s "/lib/modules/$KVER/modules.dep" ] && [ -x /sbin/modprobe ]; then
+  msg "caricamento dei moduli essenziali (modprobe)"
+  for m in $CRITICAL; do
+          modprobe "$m" 2>>"$LOG" \
+        || dbg "modprobe $m non caricato (integrato nel kernel o assente)"
+  done
+fi
+
+# /modules.list non e' una tabella di dipendenze: e' l'elenco ordinato dei
+# file .ko generato dalla build. Viene usato solo se modules.dep non c'e'
+# (kernel senza modprobe): le dipendenze le risolve sempre modprobe.
+if [ -f /modules.list ]; then
+  if [ -s "/lib/modules/$KVER/modules.dep" ] && [ -x /sbin/modprobe ]; then
+    msg "moduli: dipendenze risolte da modules.dep (modprobe)"
+    mod_failed=0
+    while read -r mod; do
+      [ -n "$mod" ] || continue
+      name=$(basename "$mod"); name=${name%%.ko*}
+      mod_loaded "$name" && continue
+      # il nome del modulo usa gli underscore del file (nls_cp437):
+      # convertirli in trattini lo rende inesistente per modprobe
+      modprobe "$name" 2>>"$LOG" && continue
+      # fallback deterministico: il file .ko elencato viene caricato direttamente
+      # (copre gli alias senza modules.alias e i nomi non risolti)
+      /sbin/insmod "$mod" 2>>"$LOG" || mod_failed=$((mod_failed + 1))
+    done < /modules.list
+    msg "moduli attivi: $(wc -l < /proc/modules) (modprobe falliti: $mod_failed)"
+  else
+    msg "modules.dep assente: caricamento nell'ordine della build"
+    mod_failed=0
+    while read -r mod; do
+      [ -n "$mod" ] || continue
+      name=$(basename "$mod"); name=${name%%.ko*}
+      mod_loaded "$name" && continue
+      /sbin/insmod "$mod" 2>>"$LOG" || { mod_failed=$((mod_failed + 1)); dbg "insmod $mod non riuscito"; }
+    done < /modules.list
+    msg "moduli attivi: $(wc -l < /proc/modules) (insmod falliti: $mod_failed)"
+  fi
+fi
+
+# verifica esplicita: se manca uno di questi il supporto o la tastiera non
+# possono funzionare, e l'utente deve saperlo subito (non a schermo nero).
+missing_mods=""
+for m in usbhid hid-generic usb-storage sd_mod squashfs overlay loop ext4 vfat; do
+  mod_loaded "$m" || missing_mods="$missing_mods $m"
+done
+[ -n "$missing_mods" ] && warn "moduli essenziali non caricati:$missing_mods"
+
+# ---------------------------------------------------------------- 2b. /dev
+# devtmpfs (montato al punto 1) crea i device node da solo; "mdev -s" completa
+# gli eventuali nodi mancanti e viene ripetuto nei cicli di attesa del supporto.
+#
+# Non si scrive in /proc/sys/kernel/hotplug: quel file esiste soltanto se il
+# kernel e' compilato con CONFIG_UEVENT_HELPER, che i kernel Debian 6.12 non
+# abilitano piu' ("This file only exists when CONFIG_UEVENT_HELPER is enabled",
+# Documentation/admin-guide/sysctl/kernel.rst). Scriverci produceva l'errore
+#   can't create /proc/sys/kernel/hotplug: nonexistent directory
+# e non serviva a nulla: gli eventi dinamici arrivano dal netlink del kernel e,
+# dopo switch_root, li gestisce systemd-udevd.
+mdev -s 2>/dev/null || true
+
+# ---------------------------------------------------------------- 3. supporto
+# --- utilita' sui dispositivi ----------------------------------------------
+dev_name() { basename "$1"; }
+
+# tipo di filesystem letto dal superblocco (nessun mount, nessun driver caricato)
+dev_fs_type() { blkid -p -o value -s TYPE "$1" 2>/dev/null; }
+dev_label()   { blkid -p -o value -s LABEL "$1" 2>/dev/null; }
+
+# Filesystem che l'initramfs sa montare in sola lettura. Tutto il resto non
+# viene nemmeno provato: un mount senza -t farebbe leggere al kernel ogni
+# driver disponibile (ed e' l'origine degli errori exFAT su partizioni estranee).
+fs_supported() {
+  case "$1" in
+    vfat|fat|msdos|iso9660|udf|ext2|ext3|ext4) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+mount_type_for() {
+  case "$1" in
+    vfat|fat|msdos) echo vfat ;;
+    iso9660|udf|ext2|ext3|ext4) echo "$1" ;;
+    *) echo "" ;;
+  esac
+}
+
+# Un dispositivo puo' contenere il supporto NightOS solo se e' USB, ottico o
+# dichiarato rimovibile. Il disco interno (NVMe, SATA, eMMC, virtio) e' escluso:
+# non viene montato ne' analizzato per contenuto.
+dev_is_medium() {
+  local d="$1" sys rem
+  case "$d" in
+    /dev/loop*|/dev/dm-*|/dev/md*|/dev/zram*|/dev/ram*) return 1 ;;
+  esac
+  [ "$ALLOW_INTERNAL" = 1 ] && return 0
+  # /sys/class/block/<dev> risolve al percorso fisico: contiene "/usb" per le
+  # periferiche USB (chiavette, SSD USB, adattatori USB-SATA) e "/sr" per i
+  # lettori ottici, indipendentemente dal nome /dev/sdX assegnato.
+  sys=$(readlink -f "/sys/class/block/$(dev_name "$d")" 2>/dev/null)
+  case "$sys" in
+    *"/usb"*) return 0 ;;
+    *"/sr"*)  return 0 ;;
+  esac
+  case "$d" in /dev/sr*) return 0 ;; esac
+  rem=$(cat "/sys/class/block/$(dev_name "$d")/removable" 2>/dev/null || true)
+  [ "$rem" = "1" ] && return 0
+  return 1
+}
+
+# Il disco ha partizioni? In tal caso si provano le partizioni, non il disco.
+# Il confronto e' sui figli veri del dispositivo in sysfs (un prefisso testuale
+# confonderebbe sda con sdaa e non vedrebbe i dischi con nome diverso).
+disk_has_partitions() {
+  local n="$1" p
+  for p in /sys/class/block/"$n"/"$n"*; do
+    [ -f "$p/partition" ] && return 0
+  done
+  return 1
+}
+
+# Elenca i possibili supporti: partizioni di dispositivi USB/ottici/rimovibili.
+medium_candidates() {
+  local e b d
+  for e in /sys/class/block/*; do
+    b=$(basename "$e")
+    # i lettori ottici (sr*) restano: l'ISO puo' avere un'etichetta diversa da
+    # NIGHTOS_ISO e va riconosciuta almeno per contenuto
+    case "$b" in loop*|ram*|zram*|dm-*|md*) continue ;; esac
+    d="/dev/$b"
+    [ -b "$d" ] || continue
+    # un disco intero con partizioni non va montato: si usano le partizioni
+    if [ ! -f "$e/partition" ] && disk_has_partitions "$b"; then continue; fi
+    dev_is_medium "$d" || continue
+    printf '%s\n' "$d"
+  done
+}
+
+# Il supporto contiene il sistema Live? (montaggio in sola lettura, tipo esplicito)
+content_is_medium() {
+  local d="$1" t="$2" m=/tmp/scanmnt
+  [ -n "$t" ] || return 1
+  mkdir -p "$m"
+  mount -t "$t" -o ro "$d" "$m" 2>>"$LOG" || return 1
+  if [ -f "$m/system/nightos.squashfs" ] || [ -f "$m/nightos.squashfs" ]; then
+    umount "$m" 2>/dev/null || true
+    return 0
+  fi
+  umount "$m" 2>/dev/null || true
+  return 1
+}
+
+# Partizioni dei soli dispositivi autorizzati (USB, ottici, rimovibili).
+# Serve a non far leggere a blkid i dischi interni: 'blkid -L' li esaminerebbe
+# tutti, uno per uno, solo per cercare un'etichetta.
+authorized_devices() {
+  local e b d
+  for e in /sys/class/block/*; do
+    b=$(basename "$e")
+    case "$b" in loop*|ram*|zram*|dm-*|md*) continue ;; esac
+    [ -b "/dev/$b" ] || continue
+    # dello stesso disco si usano le partizioni; il lettore ottico e' un disco
+    if [ -f "$e/partition" ] || [ "${b#sr}" != "$b" ]; then :; else continue; fi
+    dev_is_medium "/dev/$b" || continue
+    printf '%s\n' "/dev/$b"
+  done
+}
+
+# Riconosce il supporto per etichetta: LABEL=..., UUID=... o percorso esplicito.
+# La ricerca per etichetta avviene SOLO tra i dispositivi autorizzati.
+spec_dev() {
+  local mode value d v
+  case "$1" in
+    LABEL=*) mode=label; value="${1#LABEL=}" ;;
+    UUID=*)  mode=uuid;  value="${1#UUID=}" ;;
+    /dev/*)  printf '%s' "$1"; return 0 ;;
+    *)       [ -b "/dev/$1" ] && printf '%s' "/dev/$1"; return 0 ;;
+  esac
+  for d in $(authorized_devices); do
+    if [ "$mode" = label ]; then
+      v=$(blkid -p -o value -s LABEL "$d" 2>/dev/null || true)
+    else
+      v=$(blkid -p -o value -s UUID "$d" 2>/dev/null || true)
+    fi
+    [ "$v" = "$value" ] && { printf '%s' "$d"; return 0; }
+  done
+  return 1
+}
+
+# Fotografia dello stato dei dispositivi: e' cio' che serve per capire perche'
+# il supporto non e' stato trovato (in console o via seriale).
+medium_diagnostics() {
+  local e b d t l rem model
+  echo "--- dispositivi a blocchi ---"
+  for e in /sys/class/block/*; do
+    b=$(basename "$e")
+    d="/dev/$b"
+    [ -b "$d" ] || continue
+    t=$(dev_fs_type "$d"); [ -n "$t" ] || t="-"
+    l=$(dev_label "$d");   [ -n "$l" ] || l="-"
+    rem=$(cat "$e/removable" 2>/dev/null || echo "?")
+    model=$(cat "$e/device/model" 2>/dev/null | tr -s ' ' | sed 's/ *$//')
+    [ -n "$model" ] || model="-"
+    printf '  %-14s tipo=%-8s etichetta=%-16s rimovibile=%s  %s\n' "$b" "$t" "$l" "$rem" "$model"
+  done
+  echo "--- controller USB ---"
+  grep -E '^(xhci|ehci|ohci|uhci|usb_storage|usbhid|hid_generic|uas) ' /proc/modules 2>/dev/null \
+    | awk '{print "  "$1}' || echo "  nessuno"
+  echo "--- dispositivi USB visti dal kernel ---"
+  ls /sys/bus/usb/devices 2>/dev/null | grep -v '^usb[0-9]*$' | grep -- '-' | paste -sd' ' - | sed 's/^/  /'
+  echo "--- /dev ---"
+  ls /dev/sd* /dev/sr* /dev/nvme* 2>/dev/null | paste -sd' ' - | sed 's/^/  /'
+}
+
+find_medium() {
+  local i=0 dev t spec
+  MEDIUM_DEV=""
+  MEDIUM_FS=""
+  msg "ricerca del supporto Live ($MEDIUM, timeout ${BOOT_TIMEOUT}s)"
+  while :; do
+    # 1. etichetta: e' il criterio primario (veloce, non monta nulla)
+    for spec in "$MEDIUM" "$MEDIUM_LEGACY" "$MEDIUM_ISO"; do
+      dev=$(spec_dev "$spec")
+      [ -n "$dev" ] && [ -b "$dev" ] || continue
+      t=$(dev_fs_type "$dev")
+      if fs_supported "$t"; then
+        MEDIUM_DEV="$dev"; MEDIUM_FS="$(mount_type_for "$t")"
+        [ "${spec#LABEL=}" != "${MEDIUM#LABEL=}" ] && \
+          msg "supporto riconosciuto con etichetta ${spec#LABEL=}"
+        return 0
+      fi
+      warn "dispositivo con etichetta ${spec#LABEL=} ($dev) non montabile: filesystem '${t:-sconosciuto}' ignorato"
+    done
+
+    # 2. contenuto: solo su dispositivi USB/ottici/rimovibili, non a ogni giro
+    #    (un tentativo di mount ogni 3 secondi evita di sprecare tempo e log)
+    if [ $((i % 3)) -eq 0 ]; then
+      for dev in $(medium_candidates); do
+        t=$(dev_fs_type "$dev")
+        fs_supported "$t" || { dbg "salto $dev (filesystem '${t:-sconosciuto}')"; continue; }
+        if content_is_medium "$dev" "$t"; then
+          msg "supporto individuato per contenuto: $dev (etichetta non utilizzabile)"
+          MEDIUM_DEV="$dev"; MEDIUM_FS="$(mount_type_for "$t")"
+          return 0
+        fi
+      done
+    fi
+
+    i=$((i + 1))
+    if [ "$i" -ge "$BOOT_TIMEOUT" ]; then return 1; fi
+    [ $((i % 5)) -eq 0 ] && msg "attendo il supporto Live... (${i}s)"
+    sleep 1
+    mdev -s 2>/dev/null || true
+  done
+}
+
+if ! find_medium; then
+  medium_diagnostics
+  # Secondo tentativo senza riavviare: il controller xHCI puo' enumerare il
+  # supporto in ritardo (porta USB 3.x, hub, primo avvio del controller) e in
+  # quella finestra il sistema vede zero dispositivi. Con l'attesa lunga fissa
+  # l'avvio finiva in recupero anche quando la chiavetta stava per comparire;
+  # ora si avvisa e si riprova, lasciando il tempo di ricollegare la porta.
+  msg "supporto non trovato: secondo tentativo per ${RETRY_TIMEOUT}s"
+  msg "e' possibile ricollegare la chiavetta o provare un'altra porta USB"
+  BOOT_TIMEOUT=$RETRY_TIMEOUT
+  if ! find_medium; then
+    medium_diagnostics
+    rescue_shell "supporto Live non trovato: nessun dispositivo con $MEDIUM.
+Verificare che la USB sia inserita e che la partizione si chiami NIGHTOS-SYS
+(l'etichetta si controlla da un altro sistema con: blkid).
+Provare anche un'altra porta USB: l'avvio da USB 2.0 e' piu' compatibile.
+Con un controller xHCI che non si inizializza (can't setup: -19) le porte di
+quel controller non esistono per il kernel: usare una porta di un altro
+controller (nel dubbio: una porta USB 2.0)."
+  fi
+fi
+msg "supporto Live: $MEDIUM_DEV (filesystem $MEDIUM_FS)"
+echo "$MEDIUM_DEV" > "$STATE/boot-device"
+
+mkdir -p "$STATE/medium"
+# In scrittura quando il supporto lo consente: questa partizione contiene anche
+# /boot, dove gli aggiornamenti scrivono kernel e initramfs. Montata in sola
+# lettura, ogni secondo mount dello stesso dispositivo (nightos-boot-sync,
+# nightos-update, la partizione ricontrollata a mano) resta read-only perche'
+# il kernel lo vede write-protected. I CD e le chiavette protette ricadono su ro.
+if ! mount -t "$MEDIUM_FS" -o rw,noatime "$MEDIUM_DEV" "$STATE/medium" 2>>"$LOG"; then
+  if mount -t "$MEDIUM_FS" -o ro "$MEDIUM_DEV" "$STATE/medium" 2>>"$LOG"; then
+    msg "supporto montato in sola lettura (CD o dispositivo protetto): gli aggiornamenti del boot restano possibili solo se lo rendi scrivibile"
+  else
+    medium_diagnostics
+    rescue_shell "impossibile montare $MEDIUM_DEV ($MEDIUM_FS).
+Il filesystem puo' essere danneggiato: controllarlo da un altro sistema
+con fsck.vfat (chiavetta) o fsck.ext4 (partizione dati)."
+  fi
+fi
+
+SQUASH=""
+for cand in "$STATE/medium/system/nightos.squashfs" "$STATE/medium/nightos.squashfs"; do
+  [ -f "$cand" ] && SQUASH="$cand" && break
+done
+if [ -z "$SQUASH" ]; then
+  rescue_shell "il supporto $MEDIUM_DEV non contiene system/nightos.squashfs"
+fi
+SQ_MB=$(( $(stat -c %s "$SQUASH") / 1024 / 1024 ))
+msg "immagine di sistema: $SQUASH (${SQ_MB} MiB)"
+
+# verifica opzionale di integrita'
+if [ -f "$SQUASH.sha256" ] && [ "$VERBOSE" = 1 ]; then
+  msg "verifica checksum dell'immagine (puo' richiedere tempo)"
+  ( cd "$(dirname "$SQUASH")" && sha256sum -c "$(basename "$SQUASH").sha256" ) >>"$LOG" 2>&1 \
+    && msg "checksum OK" || warn "checksum NON corrispondente (proseguo, ma il supporto puo' essere danneggiato)"
+fi
+
+# ---------------------------------------------------------------- 4. avvio
+# Il sistema NON viene copiato in RAM prima di partire: il squashfs resta
+# montato dal supporto e il kernel legge solo i blocchi che servono, tenendoli
+# in page cache (memoria reclamabile). La copia bloccante di ~1 GiB in un tmpfs
+# era la causa degli avvii di molti minuti, sottraeva RAM non recuperabile e
+# faceva ricadere sulla USB mode ogni macchina con meno di ~2 GiB.
+#
+#   RAM Mode (nightos.ram=yes) -> prefetch progressivo dell'immagine in cache
+#   USB Mode (nightos.ram=no)  -> solo i componenti dell'uso ordinario
+#   auto                       -> progressivo (nessun vincolo di memoria)
+#
+# In entrambe le modalita' i dati restano sulla partizione persistente e il
+# supporto resta montato: e' da li' che arrivano i blocchi non ancora in cache.
+mem_kb=$(awk '/^MemTotal:/{print $2}' /proc/meminfo)
+avail_kb=$(awk '/^MemAvailable:/{print $2}' /proc/meminfo)
+msg "RAM: totale $((mem_kb/1024)) MiB, disponibile $((avail_kb/1024)) MiB"
+
+mkdir -p "$STATE/squashfs"
+if ! mount -t squashfs -o loop,ro "$SQUASH" "$STATE/squashfs"; then
+  rescue_shell "impossibile montare $SQUASH (squashfs danneggiato o modulo mancante)."
+fi
+
+case "$RAM_MODE" in
+  no) echo "usb" > "$STATE/boot-mode" ;;
+  *)  echo "ram" > "$STATE/boot-mode" ;;
+esac
+BOOT_MODE=$(cat "$STATE/boot-mode")
+msg "modalita' di avvio: $BOOT_MODE (immagine montata dal supporto, caricamento progressivo in cache)"
+
+# ---------------------------------------------------------------- 5. persistenza
+PERSIST_DEV=""
+if [ "$PERSIST_MODE" != "off" ]; then
+  i=0
+  while :; do
+    for spec in "$PERSIST" "$PERSIST_LEGACY"; do
+      PERSIST_DEV=$(spec_dev "$spec")
+      [ -n "$PERSIST_DEV" ] && [ -b "$PERSIST_DEV" ] && break
+      PERSIST_DEV=""
+    done
+    [ -n "$PERSIST_DEV" ] && break
+    i=$((i + 1))
+    [ "$i" -ge "$PERSIST_WAIT" ] && break
+    sleep 1
+    mdev -s 2>/dev/null || true
+  done
+fi
+
+mkdir -p "$STATE/persist"
+use_persist="no"
+if [ -n "$PERSIST_DEV" ]; then
+  msg "partizione persistente trovata: $PERSIST_DEV"
+  fs=$(blkid -o value -s TYPE "$PERSIST_DEV" 2>/dev/null)
+  if [ "$fs" != "ext4" ] && [ "$fs" != "ext3" ] && [ "$fs" != "ext2" ]; then
+    warn "filesystem '$fs' non supportato per la persistenza (atteso ext4): modalita' temporanea"
+  else
+    if [ "$RUN_FSCK" != 0 ]; then
+      FSCK=""
+      for c in /usr/sbin/fsck.ext4 /sbin/fsck.ext4; do
+        [ -x "$c" ] && FSCK="$c" && break
+      done
+      if [ -z "$FSCK" ]; then
+        warn "fsck.ext4 assente nell'initramfs: controllo saltato"
+      else
+        # 1) controllo in sola lettura: fsck -n non scrive nulla
+        msg "controllo del filesystem persistente in sola lettura (nessuna scrittura)"
+        "$FSCK" -n "$PERSIST_DEV" >>"$LOG" 2>&1
+        fsck_rc=$?
+        case "$fsck_rc" in
+          0) msg "filesystem persistente pulito" ;;
+          1|2) warn "il filesystem persistente richiede correzioni (codice $fsck_rc)" ;;
+          *) warn "controllo non concluso (codice $fsck_rc): vedi $LOG" ;;
+        esac
+        if [ "$fsck_rc" != 0 ]; then
+          if [ "$RUN_FSCK" = 2 ] || [ "$RUN_FSCK" = repair ]; then
+            # 2) riparazione solo se richiesta esplicitamente (nightos.fsck=repair)
+            warn "riparazione esplicitamente richiesta: applico fsck -f -p (puo' modificare il filesystem)"
+            "$FSCK" -f -p "$PERSIST_DEV" >>"$LOG" 2>&1 \
+              && msg "riparazione completata" \
+              || warn "riparazione con esito incerto: vedi $LOG, fare un backup appena possibile"
+          else
+            warn "nessuna riparazione automatica: riavviare con nightos.fsck=repair per correggere"
+          fi
+        fi
+      fi
+    fi
+    # espansione richiesta da "nightos-storage --grow": la tabella e' gia' stata
+    # estesa, qui si allarga il filesystem (prima del mount in scrittura).
+    if mount -t "$fs" -o ro "$PERSIST_DEV" "$STATE/persist" 2>/dev/null; then
+      if [ -f "$STATE/persist/.grow-pending" ]; then
+        umount "$STATE/persist" 2>/dev/null || true
+        msg "espansione del filesystem persistente alla nuova dimensione"
+        RESIZE=""; FSCKPRE=""
+        for c in /usr/sbin/resize2fs /sbin/resize2fs; do
+          [ -x "$c" ] && RESIZE="$c" && break
+        done
+        for c in /usr/sbin/e2fsck /sbin/e2fsck; do
+          [ -x "$c" ] && FSCKPRE="$c" && break
+        done
+        if [ -n "$RESIZE" ]; then
+          # resize2fs pretende un filesystem pulito: la sessione precedente puo'
+          # essere stata chiusa con il filesystem montato in scrittura
+          [ -n "$FSCKPRE" ] && "$FSCKPRE" -f -p "$PERSIST_DEV" >>"$LOG" 2>&1 || true
+          "$RESIZE" "$PERSIST_DEV" >>"$LOG" 2>&1 || warn "resize2fs non riuscito (vedi $LOG)"
+          if "$RESIZE" -P "$PERSIST_DEV" 2>/dev/null | grep -q '^[0-9]'; then
+            msg "filesystem persistente: $( "$RESIZE" -P "$PERSIST_DEV" 2>/dev/null | sed 's/^[0-9]*: *//') blocchi da 4 KiB"
+          fi
+        else
+          warn "resize2fs assente nell'initramfs: espansione rinviata"
+        fi
+      else
+        umount "$STATE/persist" 2>/dev/null || true
+      fi
+    fi
+    if mount -t "$fs" -o rw,noatime "$PERSIST_DEV" "$STATE/persist"; then
+      if [ ! -w "$STATE/persist" ]; then
+        warn "persistenza montata ma non scrivibile: modalita' temporanea"
+        umount "$STATE/persist"
+      else
+        # spazio residuo: un overlay pieno blocca le applicazioni a meta' lavoro
+        avail_p=$(df -k "$STATE/persist" 2>/dev/null | awk 'NR==2 {print $4}')
+        case "${avail_p:-0}" in
+          ''|*[!0-9]*) avail_p=0 ;;
+        esac
+        if [ "$avail_p" -lt 131072 ]; then
+          warn "persistenza quasi piena: $((avail_p / 1024)) MiB liberi su $PERSIST_DEV"
+          warn "liberare spazio (nightos-storage --clean) o usare la modalita' temporanea"
+        else
+          msg "persistenza: $((avail_p / 1024)) MiB liberi"
+        fi
+        mkdir -p "$STATE/persist/overlay/upper" "$STATE/persist/overlay/work" "$STATE/persist/home" 2>/dev/null
+        if [ -d "$STATE/persist/overlay/upper" ] && [ -d "$STATE/persist/overlay/work" ]; then
+          # la home dell'utente sta qui: il nome lo sceglie lui al primo avvio,
+          # quindi la sicurezza dell'uid 1000 (primo account) e' l'unico vincolo
+          chown 1000:1000 "$STATE/persist/home" 2>/dev/null || true
+          rm -f "$STATE/persist/.grow-pending" 2>/dev/null || true
+          use_persist="yes"
+          msg "persistenza attiva (overlay + /home)"
+        else
+          warn "struttura di persistenza non creabile: modalita' temporanea"
+          umount "$STATE/persist"
+        fi
+      fi
+    else
+      warn "mount della persistenza fallito: modalita' temporanea"
+    fi
+  fi
+else
+  [ "$PERSIST_MODE" = "required" ] && rescue_shell "persistenza richiesta (nightos.persistence=required) ma non trovata."
+  warn "nessuna partizione persistente ($PERSIST): modalita' temporanea"
+fi
+
+# ---------------------------------------------------------------- 6. overlay
+if [ "$use_persist" = "yes" ]; then
+  UPPER="$STATE/persist/overlay/upper"
+  WORK="$STATE/persist/overlay/work"
+  echo "persistent" > "$STATE/persist-mode"
+else
+  msg "preparazione overlay in RAM (le modifiche non sopravvivono al riavvio)"
+  mkdir -p "$STATE/overlay/upper" "$STATE/overlay/work"
+  ovl_kb=$(( mem_kb / 2 ))
+  if mount -t tmpfs -o size=${ovl_kb}k,mode=0755 tmpfs "$STATE/overlay"; then :; else
+    warn "tmpfs per overlay non disponibile, uso la directory dell'initramfs"
+  fi
+  mkdir -p "$STATE/overlay/upper" "$STATE/overlay/work"
+  UPPER="$STATE/overlay/upper"
+  WORK="$STATE/overlay/work"
+  echo "temp" > "$STATE/persist-mode"
+fi
+# Dichiarazione esplicita sull'eventuale rimozione del supporto: e' la sola
+# verita' che l'utente puo' usare. Con il caricamento progressivo il supporto
+# resta montato (e' la sorgente dei blocchi non ancora in cache), quindi la
+# rimozione non e' mai sicura; la persistenza la rende comunque necessaria.
+if [ "$use_persist" = "yes" ]; then
+  case "$(readlink -f "/sys/class/block/$(basename "$PERSIST_DEV")" 2>/dev/null)" in
+    *"/usb"*) msg "persistenza su $PERSIST_DEV: la rimozione del supporto NON e' sicura" ;;
+    *)         msg "persistenza su $PERSIST_DEV (dispositivo non USB)" ;;
+  esac
+else
+  msg "nessuna persistenza: le modifiche restano solo in RAM (temporanee)"
+fi
+msg "il supporto resta necessario: i componenti non ancora letti sono sulla USB"
+echo "no" > "$STATE/usb-safe-remove"
+
+msg "upperdir=$UPPER"
+
+if ! mount -t overlay overlay -o "lowerdir=$STATE/squashfs,upperdir=$UPPER,workdir=$WORK" /newroot; then
+  rescue_shell "creazione dell'overlay non riuscita (modulo overlay assente o upperdir non valido)."
+fi
+
+# /home persistente indipendente dall'overlay
+if [ "$use_persist" = "yes" ]; then
+  mkdir -p /newroot/home
+  mount --bind "$STATE/persist/home" /newroot/home \
+    && msg "/home collegata alla persistenza" \
+    || warn "bind di /home non riuscito"
+fi
+# senza persistenza non serve nulla: /home e' nell'overlay (vuota a ogni avvio)
+# e la crea useradd al primo avvio, con la proprieta' gia' corretta
+
+# ---------------------------------------------------------------- 7. switch_root
+mkdir -p /newroot/proc /newroot/sys /newroot/dev /newroot/run /newroot/tmp
+
+mount --move /dev  /newroot/dev
+mount --move /proc /newroot/proc
+mount --move /sys  /newroot/sys
+mount --move /run  /newroot/run
+
+# DOPO lo spostamento di /run: il vecchio /run e' vuoto, i file stanno in /newroot/run.
+# (prima la copia avveniva prima del mount --move e veniva sovrascritta)
+cp /newroot/run/nightos/boot.log /newroot/run/nightos-boot.log 2>/dev/null || true
+cp /newroot/run/nightos/boot-mode /newroot/run/nightos-boot-mode 2>/dev/null || true
+mkdir -p /newroot/var/log 2>/dev/null || true
+cp /newroot/run/nightos/boot.log /newroot/var/log/nightos-boot.log 2>/dev/null || true
+
+# i dati scritti finora (log, stato, overlay) devono arrivare al supporto prima
+# che i mount temporanei vengano spostati: un sync qui costa millisecondi.
+sync
+msg "passaggio al sistema (switch_root)"
+exec switch_root /newroot /sbin/init

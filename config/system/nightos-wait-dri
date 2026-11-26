@@ -1,0 +1,19 @@
+#!/bin/bash
+# NightOS - attesa del dispositivo DRM prima di avviare il display manager.
+#
+# Su alcune macchine (e in macchina virtuale) udev crea /dev/dri/card0 qualche
+# centinaio di millisecondi dopo l'avvio di lightdm: X parte, non trova il driver
+# KMS e muore, lasciando il greeter senza piu' nessun tentativo di sessione.
+# Questo script attende al massimo 8 secondi e non blocca mai l'avvio.
+set -u
+
+max=16          # 16 x 0.5 s = 8 s
+i=0
+while [ "$i" -lt "$max" ]; do
+    for d in /dev/dri/card[0-9]*; do
+        [ -e "$d" ] && exit 0
+    done
+    i=$((i + 1))
+    sleep 0.5
+done
+exit 0

@@ -1,0 +1,219 @@
+#!/bin/bash
+# nightos-doctor - NightOS system diagnosis.
+#
+#   nightos-doctor [--export FILE]
+#
+# Read-only: nothing is mounted, unmounted, written or repaired. Every check
+# prints PASS, WARNING or ERROR; the exit code is 1 only when at least one
+# check failed. --export writes the same report to a file.
+set -uo pipefail
+
+for _lib in /usr/local/lib/nightos/common.sh "$(dirname "$0")/lib/nightos-common.sh"; do
+    [ -r "$_lib" ] && . "$_lib" && break
+done
+[ -n "${NIGHTOS_PERSIST:-}" ] || { echo "$(n_ 'ERROR: nightos-common.sh library not found')" >&2; exit 1; }
+
+EXPORT=""
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --export) EXPORT="${2:-}"; [ -n "$EXPORT" ] || { echo "$(n_ 'ERROR: --export requires a file')" >&2; exit 2; }; shift 2 ;;
+        -h|--help) nightos_usage "$0" 2 8; exit 0 ;;
+        *) echo "ERROR: unknown option: $1" >&2; exit 2 ;;
+    esac
+done
+
+if [ -n "$EXPORT" ]; then
+    exec > >(tee "$EXPORT") 2>&1
+fi
+
+PASS=0; WARN=0; FAIL=0
+ok()   { printf '  %s%-7s%s %s\n' "${GREEN:-}" "$(n_ 'PASS')" "${N:-}" "$*"; PASS=$((PASS + 1)); }
+wa()   { printf '  %s%-7s%s %s\n' "${YELLOW:-}" "$(n_ 'WARNING')" "${N:-}" "$*"; WARN=$((WARN + 1)); }
+ko()   { printf '  %s%-7s%s %s\n' "${RED:-}" "$(n_ 'ERROR')" "${N:-}" "$*"; FAIL=$((FAIL + 1)); }
+hdr()  { printf '\n%s== %s ==%s\n' "${BLUE:-}" "$*" "${N:-}"; }
+have() { command -v "$1" >/dev/null 2>&1; }
+
+printf "$(n_ 'NightOS doctor - %s\n')" "$(date -Is)"
+printf 'host: %s - kernel %s\n' "$(uname -n)" "$(uname -r)"
+
+# ---------------------------------------------------------------- identita'
+hdr "$(n_ 'System')"
+if [ -r /etc/nightos-release ]; then
+    # shellcheck disable=SC1091
+    ver=$(. /etc/nightos-release && printf '%s' "${NIGHTOS_VERSION:-?}")
+    ok "NightOS $ver ($( . /etc/nightos-release && printf '%s' "${NIGHTOS_BASE:-?}" ))"
+else
+    ko "$(n_ '/etc/nightos-release missing: system identity cannot be verified')"
+fi
+inst=$(ls /lib/modules 2>/dev/null | sort -V | tail -1)
+if [ "$(uname -r)" = "$inst" ]; then
+    ok "$(nf_ 'running kernel = last installed (%s)' "$inst")"
+else
+    wa "running kernel $(uname -r), last installed ${inst:-none}: reboot to use it"
+fi
+if [ -d "/lib/modules/$(uname -r)" ]; then
+    ok "$(n_ 'running kernel modules present')"
+else
+    ko "modules for $(uname -r) missing: the system cannot load drivers"
+fi
+
+# ---------------------------------------------------------------- integrita'
+hdr "$(n_ 'Component integrity')"
+MANIFEST=/usr/share/nightos/manifest.sha256
+if [ -r "$MANIFEST" ]; then
+    bad=0
+    while read -r sum path; do
+        [ -n "${path:-}" ] || continue
+        [ -f "$path" ] || { bad=$((bad + 1)); continue; }
+        [ "$(sha256sum "$path" 2>/dev/null | cut -d' ' -f1)" = "$sum" ] || bad=$((bad + 1))
+    done < "$MANIFEST"
+    if [ "$bad" -eq 0 ]; then
+        ok "$(nf_ 'manifest: %s components unchanged' "$(wc -l < "$MANIFEST")")"
+    else
+        ko "$(nf_ "manifest: %s components changed or missing (use 'sudo nightos-update --repair')" "$bad")"
+    fi
+else
+    wa "$(n_ 'component manifest missing (nightos-update --check unavailable)')"
+fi
+
+# ---------------------------------------------------------------- supporto
+hdr "$(n_ 'Medium and partitions')"
+bootdev=$(nightos_boot_partition || true)
+persistdev=$(nightos_persist_partition || true)
+if [ -n "$bootdev" ]; then
+    ok "boot partition: $bootdev ($(blkid -o value -s TYPE "$bootdev" 2>/dev/null || echo '?'))"
+else
+    ko "boot partition ($NIGHTOS_LABEL_SYS) not found (booted from ISO?)"
+fi
+if [ -n "$persistdev" ]; then
+    ok "persistent partition: $persistdev"
+else
+    wa "persistent partition ($NIGHTOS_LABEL_PERSIST) not found: temporary mode"
+fi
+
+# ---------------------------------------------------------------- persistenza
+hdr "$(n_ 'Persistence')"
+if nightos_persist_active; then
+    used=$(df -P "$NIGHTOS_PERSIST" 2>/dev/null | awk 'NR==2 { print $5 }' | tr -d '%')
+    avail=$(df -h --output=avail "$NIGHTOS_PERSIST" 2>/dev/null | tail -1 | xargs)
+    ok "mounted on $NIGHTOS_PERSIST (free space $avail)"
+    case "${used:-0}" in
+        ''|*[!0-9]*) wa "$(n_ 'persistence usage cannot be determined')" ;;
+        *) if [ "$used" -ge 95 ]; then ko "persistence full at ${used}%"
+           elif [ "$used" -ge 85 ]; then wa "persistence used ${used}%"
+           else ok "$(nf_ 'usage %s%%' "$used")"; fi ;;
+    esac
+    for d in overlay/upper overlay/work home; do
+        [ -d "$NIGHTOS_PERSIST/$d" ] && ok "structure $d present" || ko "structure $d missing"
+    done
+    [ -f "$NIGHTOS_PERSIST/.grow-pending" ] && wa "$(n_ 'growth pending: reboot to complete it')"
+else
+    wa "$(n_ 'persistence not mounted: changes will be lost at shutdown')"
+fi
+if [ -r /run/nightos/usb-safe-remove ]; then
+    case "$(cat /run/nightos/usb-safe-remove)" in
+        yes) ok "$(n_ 'the USB stick can be removed (no filesystem depends on it)')" ;;
+        *)   wa "$(n_ 'do NOT remove the USB stick: persistence or the system is using it')" ;;
+    esac
+fi
+
+# ---------------------------------------------------------------- risorse
+hdr "$(n_ 'Resources')"
+mem_total=$(awk '/^MemTotal:/{print int($2/1024)}' /proc/meminfo)
+mem_avail=$(awk '/^MemAvailable:/{print int($2/1024)}' /proc/meminfo)
+printf "$(n_ '  total RAM %d MiB, available %d MiB\n')" "$mem_total" "$mem_avail"
+if [ "$mem_avail" -lt 512 ]; then
+    ko "$(n_ 'available RAM below 512 MiB: risk of instability')"
+elif [ "$mem_avail" -lt 1024 ]; then
+    wa "$(n_ 'available RAM below 1 GiB')"
+else
+    ok "$(n_ 'available RAM sufficient')"
+fi
+root_avail=$(df -h --output=avail / 2>/dev/null | tail -1 | xargs)
+root_used=$(df -P / 2>/dev/null | awk 'NR==2 { print $5 }' | tr -d '%')
+printf "$(n_ '  root (%s): %s free, %s%% used\n')" "$([ -f /run/nightos/boot-mode ] && cat /run/nightos/boot-mode || echo live)" "$root_avail" "$root_used"
+case "${root_used:-0}" in ''|*[!0-9]*) : ;; *) [ "$root_used" -ge 90 ] && ko "$(nf_ 'writable overlay almost full (%s%%): free some space' "$root_used")" || ok "$(n_ 'writable overlay with headroom')" ;; esac
+
+# ---------------------------------------------------------------- kernel
+hdr "$(n_ 'Kernel and drivers')"
+missing=""
+for m in usbhid hid-generic usb-storage sd_mod squashfs overlay loop ext4 vfat; do
+    if grep -q "^$(printf '%s' "$m" | tr '-' '_') " /proc/modules 2>/dev/null; then
+        continue
+    fi
+    if grep -qs "/$m\.ko" "/lib/modules/$(uname -r)/modules.builtin"; then
+        continue
+    fi
+    missing="$missing $m"
+done
+if [ -z "$missing" ]; then
+    ok "$(n_ 'essential modules loaded or built in')"
+else
+    ko "$(nf_ 'essential modules not active: %s' "$missing")"
+fi
+
+# ---------------------------------------------------------------- firmware
+hdr "Firmware"
+fw_missing=""
+if have dmesg; then
+    fw_missing=$(dmesg 2>/dev/null | grep -ci 'firmware.*\(failed\|not found\|missing\)' || true)
+fi
+if [ "${fw_missing:-0}" -gt 0 ]; then
+    wa "$(nf_ '%s firmware-missing messages in the kernel log (see: dmesg | grep -i firmware)' "$fw_missing")"
+else
+    ok "$(n_ 'no firmware errors in the kernel log')"
+fi
+for d in iwlwifi amdgpu nvidia brcm mediatek intel/sof; do
+    [ -d "/lib/firmware/$d" ] && ok "$(nf_ 'firmware %s present' "$d")" || wa "$(nf_ 'firmware %s missing' "$d")"
+done
+
+# ---------------------------------------------------------------- rete
+hdr "$(n_ 'Network')"
+addrs=$(ip -o -4 addr show 2>/dev/null | awk '$2 != "lo" { print $2 }' | sort -u | paste -sd' ' -)
+[ -n "$addrs" ] && ok "$(nf_ 'interfaces with IPv4: %s' "$addrs")" || ko "$(n_ 'no network interface with IPv4')"
+if ip route show default 2>/dev/null | grep -q 'default'; then
+    ok "$(n_ 'default route present')"
+else
+    wa "$(n_ 'default route missing')"
+fi
+if have nmcli; then
+    nmcli -t -f RUNNING general 2>/dev/null | grep -q running && ok "$(n_ 'NetworkManager running')" || wa "$(n_ 'NetworkManager not running')"
+fi
+if have nft; then
+    if nft list tables 2>/dev/null | grep -q nightos; then
+        ok "firewall nftables caricato"
+    else
+        wa "$(n_ 'nftables firewall not loaded (verification needs root: sudo nft list tables)')"
+    fi
+fi
+
+# ---------------------------------------------------------------- servizi
+hdr "$(n_ 'Services')"
+for s in dbus lightdm NetworkManager; do
+    state=$(systemctl is-active "$s" 2>/dev/null || true)
+    [ "$state" = active ] && ok "$s running" || wa "$s: ${state:-unknown}"
+done
+
+# ---------------------------------------------------------------- boot log
+hdr "$(n_ 'Boot errors')"
+blog=""
+for f in /run/nightos/boot.log /var/log/nightos-boot.log; do
+    [ -r "$f" ] && blog="$f" && break
+done
+if [ -n "$blog" ]; then
+    errs=$(grep -cE 'ERRORE|ERROR' "$blog" 2>/dev/null || true)
+    if [ "${errs:-0}" -gt 0 ]; then
+        wa "$errs errors in the boot log ($blog): $(grep 'ERROR' "$blog" | head -3 | paste -sd' | ' -)"
+    else
+        ok "no errors in the boot log ($blog)"
+    fi
+else
+    wa "$(n_ 'boot log not available')"
+fi
+
+# ---------------------------------------------------------------- riepilogo
+printf "$(n_ '\n== Summary ==\n')"
+printf "$(n_ '  PASS=%d  WARNINGS=%d  ERRORS=%d\n')" "$PASS" "$WARN" "$FAIL"
+[ -n "$EXPORT" ] && printf "$(n_ '  report exported to %s\n')" "$EXPORT"
+[ "$FAIL" -eq 0 ] || printf "$(n_ '  fix the errors before considering the system reliable\n')"
+exit $([ "$FAIL" -eq 0 ] && echo 0 || echo 1)

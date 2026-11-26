@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Gestione dell'energia di NightOS.
+     dpms-enabled=false: lo schermo non si spegne da solo. Con light-locker
+     installato lo spegnimento del monitor attiva il blocco della sessione: su
+     un sistema live in RAM su USB, che resta acceso durante copie, backup e
+     aggiornamenti lunghi, un blocco automatico e' un ostacolo e non una
+     protezione. Il blocco resta disponibile quando lo chiede l'utente (menu,
+     xflock4, tasto della tastiera).
+     power-button-action=3 (chiedi cosa fare) e' il valore di Debian. -->
+<channel name="xfce4-power-manager" version="1.0">
+  <property name="xfce4-power-manager" type="empty">
+    <property name="power-button-action" type="uint" value="3"/>
+    <property name="dpms-enabled" type="bool" value="false"/>
+  </property>
+</channel>

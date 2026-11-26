@@ -1,0 +1,106 @@
+#!/bin/bash
+# nightos-backup - backup dei dati persistenti.
+#
+#   nightos-backup [--dest DIR] [--verify] [--keep N]
+#
+# Salva /home e lo strato overlay (configurazioni di sistema, pacchetti
+# installati) in un archivio zstd. L'archivio viene scritto in un file
+# temporaneo e rinominato solo a verifica completata: un backup interrotto non
+# lascia un archivio valido solo a meta'. Non parte mai dal boot.
+set -Eeuo pipefail
+
+for _lib in /usr/local/lib/nightos/common.sh "$(dirname "$0")/lib/nightos-common.sh"; do
+    [ -r "$_lib" ] && . "$_lib" && break
+done
+[ -n "${NIGHTOS_PERSIST:-}" ] || { echo "$(n_ 'ERROR: nightos-common.sh library not found')" >&2; exit 1; }
+
+PERSIST=$NIGHTOS_PERSIST
+ORIG_ARGS=("$@")          # servono al riavvio con sudo dopo il parsing
+DEST=""
+VERIFY=yes
+KEEP=0
+
+usage() {
+    cat <<EOF
+$(n_ 'usage: nightos-backup [--dest DIR] [--no-verify] [--keep N]')
+
+  --dest DIR    destinazione (default: $PERSIST/backups)
+  $(n_ '--no-verify   does not re-read the archive after creation')
+  $(n_ '--keep N      keeps only the N most recent backups (0 = all)')
+EOF
+}
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --dest)      DEST="${2:-}"; [ -n "$DEST" ] || { echo "$(n_ 'ERROR: --dest requires a path')" >&2; exit 2; }; shift 2 ;;
+        --no-verify) VERIFY=no; shift ;;
+        --verify)    VERIFY=yes; shift ;;
+        --keep)      KEEP="${2:-0}"; shift 2 ;;
+        -h|--help)   usage; exit 0 ;;
+        -*)          echo "ERROR: unknown option: $1" >&2; usage >&2; exit 2 ;;
+        *)           [ -z "$DEST" ] || { echo "$(n_ 'ERROR: destination already given')" >&2; exit 2; }; DEST="$1"; shift ;;
+    esac
+done
+
+[ "$(id -u)" -eq 0 ] || exec sudo -- "$0" "${ORIG_ARGS[@]}"
+nightos_persist_active || { echo "$(n_ 'ERROR: persistence is not active')" >&2; exit 1; }
+[ -d "$PERSIST/overlay/upper" ] || { echo "$(n_ 'ERROR: persistent layer missing')" >&2; exit 1; }
+
+DEST="${DEST:-$PERSIST/backups}"
+mkdir -p "$DEST"
+
+# --- spazio: stima dal contenuto reale (home + overlay) ----------------------
+used_kb=$(du -sk "$PERSIST/home" "$PERSIST/overlay/upper" 2>/dev/null | awk '{ s += $1 } END { print s + 0 }')
+free_kb=$(df -k --output=avail "$DEST" | tail -1 | tr -d ' ')
+# un backup compresso con zstd sta tipicamente sotto il 60% dei dati: si chiede
+# il 70% per avere margine (file gia' compressi esclusi).
+need_kb=$(( used_kb * 70 / 100 + 65536 ))
+if [ "$free_kb" -lt "$need_kb" ]; then
+    printf "$(n_ 'ERROR: not enough space in %s: %d MiB free, %d MiB estimated\n')" \
+        "$DEST" $((free_kb / 1024)) $((need_kb / 1024)) >&2
+    exit 1
+fi
+printf "$(n_ 'data to save: %d MiB - free space: %d MiB\n')" $((used_kb / 1024)) $((free_kb / 1024))
+
+stamp=$(date +%Y%m%d-%H%M)
+out="$DEST/nightos-backup-$stamp.tar.zst"
+part="$out.part"
+
+echo "$(nf_ 'backup in progress: %s' "$out")"
+rm -f "$part"
+# Il nome dell'account lo sceglie l'utente al primo avvio: le esclusioni
+# usano un carattere jolly per la home, non un nome fisso (con 'home/nightos'
+# non escludevano nulla sul sistema reale).
+tar --zstd -cpf "$part" \
+    --exclude='backups' \
+    --exclude='rebuild' \
+    --exclude='rollback' \
+    --exclude='home/*/.cache' \
+    --exclude='home/*/.local/share/Trash' \
+    --exclude='home/*/.librewolf/*/cache2' \
+    -C "$PERSIST" home overlay/upper \
+    || { rm -f "$part"; echo "$(n_ 'ERROR: tar failed: no valid backup created')" >&2; exit 1; }
+
+[ -s "$part" ] || { rm -f "$part"; echo "$(n_ 'ERROR: empty archive')" >&2; exit 1; }
+
+if [ "$VERIFY" = yes ]; then
+    echo "$(n_ 'verifying the archive...')"
+    tar --zstd -tf "$part" >/dev/null 2>&1 \
+        || { rm -f "$part"; echo "$(n_ 'ERROR: archive not readable: backup discarded')" >&2; exit 1; }
+fi
+
+sync
+mv -f "$part" "$out"          # comparire a questo punto = archivio completo
+sha256sum "$out" > "$out.sha256"
+sync
+echo "completato: $out ($(du -h "$out" | cut -f1))"
+echo "ripristino: sudo nightos-restore $out --dry-run"
+
+if [ "${KEEP:-0}" -gt 0 ]; then
+    mapfile -t old < <(ls -1t "$DEST"/nightos-backup-*.tar.zst 2>/dev/null | tail -n +$((KEEP + 1)))
+    for f in "${old[@]:-}"; do
+        [ -n "$f" ] || continue
+        rm -f "$f" "$f.sha256"
+        echo "removed previous backup: $f"
+    done
+fi

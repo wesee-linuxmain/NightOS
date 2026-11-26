@@ -1,0 +1,50 @@
+#!/bin/bash
+# nightos-memory-guard - avvisa quando l'overlay in RAM (o la persistenza) si sta riempiendo
+# Installato come servizio+timer systemd: controlla ogni minuto.
+set -uo pipefail
+
+# Il servizio gira fuori da una sessione: "msg" (funzione dell'initramfs) qui
+# non esiste. Il messaggio va nel journal (visibile con journalctl -t).
+note() { printf '%s\n' "$*" | logger -t nightos-memory-guard 2>/dev/null || true; }
+
+THRESHOLD=85          # percentuale di riempimento
+OVERLAY_DIR=$(findmnt -no OPTIONS / 2>/dev/null | tr ',' '\n' | sed -n 's/^upperdir=//p')
+[ -n "$OVERLAY_DIR" ] || exit 0
+
+usage=$(df --output=pcent "$OVERLAY_DIR" 2>/dev/null | tail -1 | tr -dc '0-9')
+[ -n "$usage" ] || exit 0
+state="/run/nightos/memory-guard.level"
+mkdir -p /run/nightos
+
+if [ "$usage" -ge 95 ]; then
+  level=critical
+elif [ "$usage" -ge "$THRESHOLD" ]; then
+  level=warning
+else
+  level=ok
+fi
+
+prev=$(cat "$state" 2>/dev/null || echo ok)
+echo "$level" > "$state"
+[ "$level" = "$prev" ] && exit 0
+
+# Lo strato scrivibile puo' essere in RAM (modalita' temporanea) o sulla
+# persistenza USB: il messaggio dice quale, senza dare per scontata la RAM.
+BACKING=$(findmnt -no SOURCE --target "$OVERLAY_DIR" 2>/dev/null || echo "?")
+case "$(findmnt -no FSTYPE --target "$OVERLAY_DIR" 2>/dev/null)" in
+  tmpfs) WHERE="in RAM (modalita' temporanea)" ;;
+  *)     WHERE="su $BACKING" ;;
+esac
+
+case "$level" in
+  critical)
+    note "NightOS: out of space on the writable layer $WHERE ($usage%). Close applications or reboot: persistent data stays saved."
+    command -v notify-send >/dev/null && for u in $(loginctl list-users --no-legend 2>/dev/null | awk '{print $1}'); do
+      su -s /bin/sh "$u" -c "DISPLAY=:0 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u "$u")/bus notify-send -u critical 'NightOS' 'Out of space ($usage%) on the writable layer'" 2>/dev/null || true
+    done
+    ;;
+  warning)
+    note "NightOS: writable layer $WHERE at $usage%. Save your data and free space (nightos-storage --clean)."
+    ;;
+esac
+exit 0

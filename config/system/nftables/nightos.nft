@@ -1,0 +1,55 @@
+#!/usr/sbin/nft -f
+# NightOS - firewall predefinito.
+#
+# Politica: nessun servizio in ascolto esposto (drop in ingresso), traffico in
+# uscita libero. Le regole accettate sono SOLO quelle necessarie al funzionamento
+# di base della rete: risposte alle connessioni aperte dal sistema, DHCP,
+# configurazione IPv6 (Neighbor Discovery, Router Advertisement) e ICMP
+# diagnostico/PMTU. Tutto il resto in ingresso viene scartato.
+#
+# Nota IPv6: senza ND (135/136), Router Solicitation/Advertisement (133/134) e
+# ICMPv6 packet-too-big il link IPv6 non si configura o si blocca; sono quindi
+# accettati esplicitamente, non per "generosita'".
+flush ruleset
+
+table inet nightos {
+    chain input {
+        type filter hook input priority filter; policy drop;
+
+        # traffico locale
+        iif lo accept
+
+        # risposte alle connessioni aperte dal sistema (TCP/UDP/ICMP)
+        ct state established,related accept
+        ct state invalid drop
+
+        # --- DHCPv4 (client 68 <-> server 67) --------------------------------
+        udp sport 67 udp dport 68 accept      # OFFER/ACK del server
+        udp sport 68 udp dport 67 accept      # richiesta del client
+
+        # --- DHCPv6 (client UDP 546 <-> server UDP 547) ----------------------
+        udp sport 547 udp dport 546 accept     # Reply/Advertise del server
+        udp sport 546 udp dport 547 accept     # Solicit/Request del client
+
+        # --- ICMPv4: diagnostica e Path MTU Discovery ------------------------
+        icmp type { echo-request, echo-reply, destination-unreachable,
+                    time-exceeded, parameter-problem } accept
+
+        # --- ICMPv6: ND, RA/RS, PMTU e diagnostica ---------------------------
+        icmpv6 type { destination-unreachable, packet-too-big, time-exceeded,
+                      parameter-problem, echo-request, echo-reply,
+                      nd-router-solicit, nd-router-advert,
+                      nd-neighbor-solicit, nd-neighbor-advert, nd-redirect } accept
+
+        # --- servizi non offerti: chiusi esplicitamente ----------------------
+        tcp dport 22 drop                     # SSH (nessun server installato)
+    }
+
+    chain forward {
+        type filter hook forward priority filter; policy drop;
+    }
+
+    chain output {
+        type filter hook output priority filter; policy accept;
+    }
+}

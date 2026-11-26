@@ -1,0 +1,67 @@
+#!/bin/bash
+# nightos-version - versione e stato di NightOS
+#
+# Mostra: versione del prodotto, base Debian, kernel in esecuzione e installato,
+# modalita' di avvio, persistenza, data di costruzione del sistema Live e ultimo
+# aggiornamento eseguito.
+set -uo pipefail
+
+# percorsi e colori (/usr/local/lib/nightos/common.sh)
+for _lib in /usr/local/lib/nightos/common.sh "$(dirname "$0")/lib/nightos-common.sh"; do
+  [ -r "$_lib" ] && . "$_lib" && break
+done
+[ -n "${NIGHTOS_PERSIST:-}" ] || { echo "$(n_ 'ERROR: nightos-common.sh library not found')" >&2; exit 1; }
+
+h() { printf '%s== %s ==%s\n' "$BLUE" "$*" "$N"; }
+
+REL=/etc/nightos-release
+# shellcheck disable=SC1091
+[ -f "$REL" ] && . "$REL"
+
+h "NightOS"
+printf "$(n_ '  product version   : %s\n')" "${NIGHTOS_VERSION:-$(n_ 'unknown')}"
+printf "$(n_ '  base              : %s\n')" "${NIGHTOS_BASE:-$(n_ 'unknown')}"
+printf "$(n_ '  build date        : %s\n')" "${NIGHTOS_BUILD:-$(n_ 'unknown')}"
+if [ -r /etc/os-release ]; then
+    printf "$(n_ '  distribution      : %s\n')" "$(sed -n 's/^PRETTY_NAME="\(.*\)"/\1/p' /etc/os-release)"
+fi
+
+h "$(n_ 'Kernel')"
+printf "$(n_ '  running           : %s\n')" "$(uname -r)"
+INST=$(ls /lib/modules 2>/dev/null | sort -V | tail -1)
+printf "$(n_ '  installed         : %s\n')" "${INST:-$(n_ 'none')}"
+if [ -n "${INST:-}" ] && [ "$INST" != "$(uname -r)" ]; then
+    printf "$(n_ '  %snew kernel installed: reboot (or run nightos-update) to use it%s\n')" "$YELLOW" "$N"
+fi
+if [ -r /run/nightos/esp/boot/kernel-version ]; then
+    printf "$(n_ '  on the stick      : %s\n')" "$(cat /run/nightos/esp/boot/kernel-version)"
+elif [ -r /run/nightos/medium/system/BUILD-INFO.txt ]; then
+    printf "$(n_ '  Live image        : %s\n')" "$(sed -n 's/^kernel: //p' /run/nightos/medium/system/BUILD-INFO.txt)"
+fi
+
+h "$(n_ 'Boot')"
+printf "$(n_ '  mode              : %s\n')" "$(cat /run/nightos/boot-mode 2>/dev/null || echo "$(n_ 'unknown')")"
+printf "$(n_ '  device            : %s\n')" "$(cat /run/nightos/boot-device 2>/dev/null || echo "$(n_ 'unknown')")"
+if [ -r /run/nightos/medium/system/BUILD-INFO.txt ]; then
+    printf "$(n_ '  image build       : %s\n')" "$(sed -n 's/^build: //p' /run/nightos/medium/system/BUILD-INFO.txt)"
+fi
+
+h "$(n_ 'Persistence')"
+if nightos_persist_active; then
+    printf '  %sattiva%s (%s, liberi %s)\n' "$GREEN" "$N" \
+        "$(findmnt -no SOURCE "$NIGHTOS_PERSIST")" \
+        "$(df -h --output=avail "$NIGHTOS_PERSIST" | tail -1 | xargs)"
+else
+    printf "$(n_ '  %snot active%s (temporary mode)\n')" "$YELLOW" "$N"
+fi
+
+h "$(n_ 'Updates')"
+if [ -r /var/lib/nightos/last-update ]; then
+    printf "$(n_ '  last update          : %s\n')" "$(cat /var/lib/nightos/last-update)"
+else
+    printf "$(n_ '  last update          : never run\n')"
+fi
+if [ -r /var/lib/nightos/last-check ]; then
+    printf "$(n_ '  last check           : %s\n')" "$(cat /var/lib/nightos/last-check)"
+fi
+printf "$(n_ '  command              : sudo nightos-update  (--check to only verify)\n')"

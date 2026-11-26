@@ -1,0 +1,119 @@
+#!/bin/bash
+# nightos-mkinitramfs - costruisce l'initramfs NightOS per un kernel installato.
+#
+# Uso: nightos-mkinitramfs [versione-kernel] [file-di-uscita]
+#
+# Serve dopo un aggiornamento del kernel: l'initramfs di NightOS e'
+# proprietario (init script in /usr/share/nightos/initramfs/init) e deve essere
+# ricostruito con i moduli del kernel appena installato.
+set -Eeuo pipefail
+
+KVER="${1:-$(uname -r)}"
+OUT="${2:-/var/tmp/initrd-$KVER.img}"
+INIT_SRC=/usr/share/nightos/initramfs/init
+MODDIR="/lib/modules/$KVER"
+
+. /usr/local/lib/nightos/common.sh
+
+die() { echo "ERROR: $*" >&2; exit 1; }
+log() { printf '[initramfs] %s\n' "$*"; }
+
+[ "$(id -u)" -eq 0 ] || { echo "serve root" >&2; exit 1; }
+[ -d "$MODDIR" ] || die "kernel modules $KVER not found ($MODDIR)"
+[ -f "$INIT_SRC" ] || die "NightOS init script not found ($INIT_SRC)"
+BB=$(command -v busybox) || die "$(n_ 'busybox not installed')"
+
+WORK=$(mktemp -d /var/tmp/nightos-initramfs.XXXXXX)
+trap 'rm -rf "$WORK"' EXIT
+ROOT="$WORK/root"
+mkdir -p "$ROOT"/{bin,sbin,etc,proc,sys,dev,run,tmp,newroot,lib/modules}
+
+install -m 0755 "$INIT_SRC" "$ROOT/init"
+install -m 0755 "$BB" "$ROOT/bin/busybox"
+for a in sh mount umount switch_root mdev blkid cpio gzip sleep cat echo mkdir \
+         ln ls rm mv dmesg poweroff reboot; do
+    ln -sf /bin/busybox "$ROOT/bin/$a"
+done
+ln -sf /proc/mounts "$ROOT/etc/mtab"
+: > "$ROOT/etc/mdev.conf"
+
+# Copia un binario con le librerie condivise necessarie.
+# Ritorna 1 se il binario non esiste: senza questo un comando assente creava
+# collegamenti pendenti invece di un avviso.
+# implementazione unica, condivisa con la build: config/system/lib/nightos-initramfs.sh
+. /usr/local/lib/nightos/initramfs.sh
+copy_with_libs() {
+    nightos_copy_with_libs "$1" "$ROOT" ""
+}
+# kmod: serve per i moduli compressi (.ko.xz), che busybox insmod non legge.
+copy_with_libs "$(command -v kmod)"
+[ -x "$ROOT/usr/bin/kmod" ] && {
+    mv "$ROOT/usr/bin/kmod" "$ROOT/sbin/kmod"
+    ln -sf /sbin/kmod "$ROOT/sbin/insmod"
+    ln -sf /sbin/kmod "$ROOT/sbin/modprobe"
+    rm -f "$ROOT/bin/insmod" "$ROOT/bin/modprobe"
+}
+# blkid di util-linux: busybox non cerca per etichetta (-L)
+copy_with_libs "$(command -v blkid)"
+# in alcune versioni di util-linux blkid sta in /usr/sbin, in altre in /usr/bin
+if [ -x "$ROOT/usr/sbin/blkid" ]; then
+    mv "$ROOT/usr/sbin/blkid" "$ROOT/sbin/blkid"
+    ln -sf /sbin/blkid "$ROOT/bin/blkid"
+elif [ -x "$ROOT/usr/bin/blkid" ]; then
+    mv "$ROOT/usr/bin/blkid" "$ROOT/sbin/blkid"
+fi
+[ -x "$ROOT/sbin/blkid" ] || { echo "$(n_ 'ERROR: blkid not copied into the initramfs')" >&2; exit 1; }
+# interprete dinamico (necessario ai binari copiati)
+for ld in /lib64/ld-linux-x86-64.so.2 /lib/x86_64-linux-gnu/ld-linux-x86-64.so.2; do
+    [ -f "$ld" ] || continue
+    mkdir -p "$ROOT$(dirname "$ld")"
+    cp -n "$ld" "$ROOT$ld" 2>/dev/null || true
+done
+
+# Elenco unico dei moduli: lo stesso file usato dalla build (config/system/
+# initramfs-modules.list), installato in /usr/share/nightos dall'immagine.
+MODS_LIST=/usr/share/nightos/initramfs-modules.list
+[ -f "$MODS_LIST" ] || die "module list missing ($MODS_LIST): run 'sudo nightos-update --repair'"
+MODS=$(sed 's/#.*//' "$MODS_LIST")
+
+log "kernel $KVER: computing modules"
+: > "$WORK/modules.paths"
+for m in $MODS; do
+    modprobe -S "$KVER" --show-depends "$m" 2>/dev/null | awk '/^insmod/{print $2}' \
+        | sed 's#^/##' >> "$WORK/modules.paths" || true
+done
+awk '!seen[$0]++' "$WORK/modules.paths" > "$WORK/modules.uniq"
+[ -s "$WORK/modules.uniq" ] || die "no module found for $KVER"
+while read -r rel; do
+    [ -f "/$rel" ] || continue
+    mkdir -p "$ROOT/$(dirname "$rel")"
+    cp "/$rel" "$ROOT/$rel"
+    echo "/$rel" >> "$ROOT/modules.list"
+done < "$WORK/modules.uniq"
+log "moduli copiati: $(wc -l < "$ROOT/modules.list")"
+
+# modules.dep: consente "modprobe <nome>" nell'initramfs (usato da /init per i
+# moduli essenziali, con risoluzione automatica delle dipendenze).
+install -d -m 0755 "$ROOT/lib/modules/$KVER"
+for f in modules.dep modules.builtin modules.alias modules.alias.bin; do
+    [ -f "$MODDIR/$f" ] && cp "$MODDIR/$f" "$ROOT/lib/modules/$KVER/$f"
+done
+
+# fsck.ext4 per il controllo della persistenza (se non c'e' in busybox)
+if ! "$BB" --list 2>/dev/null | grep -qx 'fsck.ext4'; then
+    copy_with_libs "$(command -v e2fsck || true)"
+    copy_with_libs "$(command -v fsck.ext4 || true)"
+fi
+# resize2fs: allarga la persistenza al primo avvio dopo "nightos-storage --grow".
+# Deve esserci anche nell'initramfs ricostruito a runtime da nightos-update.
+copy_with_libs "$(command -v resize2fs || true)"
+[ -x "$ROOT/usr/sbin/resize2fs" ] && ln -sf /usr/sbin/resize2fs "$ROOT/sbin/resize2fs"
+[ -x "$ROOT/usr/sbin/e2fsck" ] && ln -sf /usr/sbin/e2fsck "$ROOT/sbin/e2fsck"
+
+log "creazione archivio"
+# busybox cpio (Debian) non supporta --null/--quiet: si usa l'elenco testuale
+( cd "$ROOT" && find . | "$BB" cpio -o -H newc 2>/dev/null | gzip -9 ) > "$OUT"
+SIZE=$(stat -c %s "$OUT")
+gzip -t "$OUT" || die "archivio gzip corrotto"
+log "created $OUT ($((SIZE / 1024 / 1024)) MiB)"
+echo "$OUT"

@@ -1,0 +1,9 @@
+# NightOS - priorita' del repository LibreWolf.
+#
+# Il repository contiene un solo pacchetto e una sola suite: il pin alto serve
+# solo a far si' che "apt upgrade" (e quindi nightos-update) aggiorni il browser
+# anche se la versione del repository non e' confrontabile con quelle Debian.
+# Limitato a Package: librewolf, quindi nessun pacchetto Debian cambia origine.
+Package: librewolf
+Pin: origin repo.librewolf.net
+Pin-Priority: 1001

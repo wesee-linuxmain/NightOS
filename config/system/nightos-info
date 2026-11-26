@@ -1,0 +1,68 @@
+#!/bin/bash
+# nightos-info - stato del sistema NightOS
+set -uo pipefail
+
+# percorsi, etichette e colori (/usr/local/lib/nightos/common.sh)
+for _lib in /usr/local/lib/nightos/common.sh "$(dirname "$0")/lib/nightos-common.sh"; do
+  [ -r "$_lib" ] && . "$_lib" && break
+done
+[ -n "${NIGHTOS_PERSIST:-}" ] || { echo "$(n_ 'ERROR: nightos-common.sh library not found')" >&2; exit 1; }
+
+h() { printf '%s== %s ==%s\n' "$BLUE" "$*" "$N"; }
+
+h "$(n_ 'System')"
+printf "$(n_ '  host:      %s\n')" "$(uname -n)"
+printf "$(n_ '  kernel:    %s\n')" "$(uname -r)"
+printf "$(n_ '  date/time: %s\n')" "$(date -Is)"
+printf "$(n_ '  uptime:    %s\n')" "$(uptime -p 2>/dev/null || uptime)"
+
+h "$(n_ 'Memory')"
+free -h
+
+h "$(n_ 'Root filesystem (overlay)')"
+findmnt -no SOURCE,FSTYPE,OPTIONS / 2>/dev/null || cat /proc/mounts | awk '$2=="/"{print}'
+echo "  lowerdir : $(findmnt -no OPTIONS / | tr ',' '\n' | sed -n 's/^lowerdir=//p')"
+echo "  upperdir : $(findmnt -no OPTIONS / | tr ',' '\n' | sed -n 's/^upperdir=//p')"
+echo "  workdir  : $(findmnt -no OPTIONS / | tr ',' '\n' | sed -n 's/^workdir=//p')"
+if findmnt -no SOURCE / | grep -qE '/dev/(sd|nvme|mmcblk)'; then
+  printf "$(n_ '  %sWARNING: the root seems to sit on a physical device%s\n')" "$RED" "$N"
+else
+  printf "$(n_ '  %sOK: the root does not depend on a physical device%s\n')" "$GREEN" "$N"
+fi
+
+h "$(n_ 'Live system in RAM')"
+mount | grep -E 'nightos|squashfs' | sed 's/^/  /' || echo "$(n_ '  (no nightos mount visible)')"
+echo
+printf "  %s\n" "$(nf_ 'boot mode: %s' "$(cat "$NIGHTOS_STATE/boot-mode" 2>/dev/null || echo "$(n_ 'unknown')")")"
+printf "  %s\n" "$(nf_ 'boot medium      : %s' "$(cat "$NIGHTOS_STATE/boot-device" 2>/dev/null || echo "$(n_ 'unknown')")")"
+printf "  %s\n" "$(nf_ 'boot log         : %s' "$NIGHTOS_STATE/boot.log")"
+
+h "$(n_ 'Persistence')"
+if nightos_persist_active; then
+  printf "$(n_ '  %sactive%s on %s\n')" "$GREEN" "$N" "$(findmnt -no SOURCE "$NIGHTOS_PERSIST")"
+  df -h "$NIGHTOS_PERSIST" | sed 's/^/  /'
+  printf "  %s\n" "$(nf_ 'overlay : %s' "$NIGHTOS_PERSIST/overlay")"
+  printf "  %s\n" "$(nf_ 'home    : %s (mounted on /home)' "$NIGHTOS_PERSIST/home")"
+else
+  printf "$(n_ '  %snot active (temporary mode: data does not survive a reboot)%s\n')" "$YELLOW" "$N"
+fi
+
+h "$(n_ 'Network')"
+for i in /sys/class/net/*; do
+  i=${i##*/}
+  [ "$i" = lo ] && continue
+  state=$(cat "/sys/class/net/$i/operstate" 2>/dev/null)
+  ip=$(ip -brief addr show "$i" 2>/dev/null | awk '{print $3}' | paste -sd, -)
+  printf "$(n_ '  %-12s state=%-8s addresses=%s\n')" "$i" "${state:-?}" "${ip:-$(n_ 'none')}"
+done
+printf "$(n_ '  default route: %s\n')" "$(ip route show default 2>/dev/null | head -1 || true)"
+printf "$(n_ '  DNS: %s\n')" "$(grep -m1 '^nameserver' /etc/resolv.conf 2>/dev/null || echo "$(n_ 'none')")"
+
+h "$(n_ 'Desktop')"
+if pgrep -x xfce4-session >/dev/null; then
+  printf "$(n_ '  %sXFCE running%s (pid %s)\n')" "$GREEN" "$N" "$(pgrep -x xfce4-session | head -1)"
+else
+  printf "$(n_ '  %sXFCE not running%s\n')" "$YELLOW" "$N"
+fi
+printf "$(n_ '  session: %s\n')" "${XDG_CURRENT_DESKTOP:-n/d}"
+printf "$(n_ '  display : %s\n')" "${DISPLAY:-n/d}"

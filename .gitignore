@@ -1,0 +1,20 @@
+# Ambiente di sviluppo
+.freebuff/
+
+# Immagini e distribuzioni compilate
+dist/
+
+# File temporanei
+*.tmp
+*.temp
+*.log
+*.bak
+*~
+
+# Cache
+.cache/
+__pycache__/
+*.pyc
+
+# Repository Git
+.git/
