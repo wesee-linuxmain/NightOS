@@ -8,8 +8,8 @@
 #   scripts/write-usb.sh --device /dev/sdX [--artifact iso|image]
 #                        [--no-fill] [--full] [--assume-confirmed]
 #
-# --artifact image (default): immagine a 2 partizioni; la persistenza viene
-#   estesa a tutta la capacita' della chiavetta.
+# --artifact image (default): immagine A/B a 3 partizioni; la persistenza
+#   viene estesa a tutta la capacita' della chiavetta.
 #   Scrittura adattiva (predefinita): si copia solo l'area di sistema
 #   (MBR + NIGHTOS-SYS, ~1,1 GiB) e la persistenza viene creata ext4 alla
 #   dimensione reale del supporto; --full copia l'intera immagine (8 GiB).

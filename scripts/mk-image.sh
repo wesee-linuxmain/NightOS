@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
 # NightOS - costruzione dell'immagine disco avviabile (USB)
-# Layout MBR a DUE partizioni: avvio e sistema condividono la stessa FAT32,
-# cosi' ogni MiB risparmiato va alla persistenza (dati e applicazioni).
-#   p1 SYS  FAT32  NIGHTOS-SYS      -> /boot (kernel, initramfs, GRUB) + /system/nightos.squashfs
-#   p2 resto ext4  NIGHTOS-PERSIST  -> overlay/ + home/ (tutto lo spazio rimanente)
-# Lo spazio di p1 e' dimensionato sul contenuto reale (squashfs + riserva per due
-# kernel e i moduli GRUB), non su valori fissi.
+# Layout MBR a TRE partizioni: due slot di sistema indipendenti (A/B) e la
+# persistenza in mezzo, cosi' ogni MiB risparmiato va ai dati.
+#   p1  FAT32  NIGHTOS-SYS      -> /boot (kernel, initramfs, GRUB) + slot A (system/nightos.squashfs)
+#   p2  ext4   NIGHTOS-PERSIST  -> overlay/ + home/ (dati utente)
+#   p3  FAT32  NIGHTOS-B    -> slot B (system/nightos.squashfs), vuoto alla consegna
+# L'ordine p1/p2/p3 permette la migrazione di un supporto 1.0 senza toccare p1:
+# si riduce p2 dalla fine e si crea p3 nello spazio liberato.
+# Le due partizioni di sistema sono dimensionate sull'immagine reale.
 set -Eeuo pipefail
 
 PROJECT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
@@ -48,12 +50,17 @@ fi
 if [ "$SYS_MB" -ge 4000 ]; then
   die "partizione di sistema da ${SYS_MB} MiB: troppo grande per FAT32 con margine"
 fi
+# Slot B: stessa immagine + margine per la crescita tra una release e l'altra.
+SYSB_MB="${SYSB_MB:-$(( SQL_MB + 96 ))}"
+[ "$SYSB_MB" -ge "$(( SQL_MB + 32 ))" ] || die "slot B da ${SYSB_MB} MiB: troppo piccolo per l'immagine ${SQL_MB} MiB"
+[ "$SYSB_MB" -lt 4000 ] || die "slot B da ${SYSB_MB} MiB: troppo grande per FAT32 con margine"
+PERSIST_MB=$(( TOTAL_MB - SYS_MB - SYSB_MB - 2 ))
+[ "$PERSIST_MB" -gt 512 ] || die "immagine troppo piccola: persistenza ${PERSIST_MB} MiB"
 OFF1=$(( 1 * 1024 * 1024 ))
 OFF2=$(( OFF1 + SYS_MB * 1024 * 1024 ))
-PERSIST_MB=$(( TOTAL_MB - SYS_MB - 2 ))
-[ "$PERSIST_MB" -gt 512 ] || die "immagine troppo piccola: persistenza ${PERSIST_MB} MiB"
-log "layout: total=${TOTAL_MB}MiB sistema=${SYS_MB}MiB (squashfs ${SQL_MB} + riserva ${BOOT_RESERVE_MB}) persist=${PERSIST_MB}MiB"
-log "offset: p1=$OFF1 p2=$OFF2"
+OFF3=$(( OFF2 + PERSIST_MB * 1024 * 1024 ))
+log "layout: total=${TOTAL_MB}MiB slotA=${SYS_MB}MiB (squashfs ${SQL_MB} + riserva ${BOOT_RESERVE_MB}) persist=${PERSIST_MB}MiB slotB=${SYSB_MB}MiB"
+log "offset: p1=$OFF1 p2=$OFF2 p3=$OFF3"
 log "spazio per i dati: $(( PERSIST_MB * 100 / TOTAL_MB ))% della capacita'"
 
 log "creazione immagine $IMG"
@@ -65,7 +72,8 @@ parted -s "$IMG" mklabel msdos
 parted -s "$IMG" unit MiB mkpart primary fat32 1 $(( 1 + SYS_MB ))
 parted -s "$IMG" set 1 esp on
 parted -s "$IMG" set 1 boot on
-parted -s "$IMG" unit MiB mkpart primary ext4 $(( 1 + SYS_MB )) 100%
+parted -s "$IMG" unit MiB mkpart primary ext4 $(( 1 + SYS_MB )) $(( 1 + SYS_MB + PERSIST_MB ))
+parted -s "$IMG" unit MiB mkpart primary fat32 $(( 1 + SYS_MB + PERSIST_MB )) 100%
 parted -s "$IMG" unit MiB print
 
 log "filesystem FAT32 sulla partizione di avvio+sistema"
@@ -76,6 +84,12 @@ mformat -i "$IMG@@$OFF1" -F -T $(( SYS_MB * 2048 )) -v NIGHTOS-SYS -H 32 -s 32
 log "filesystem ext4 sulla partizione persistente"
 mke2fs -q -t ext4 -F -b 4096 -L NIGHTOS-PERSIST -m 1 -E offset=$OFF2 "$IMG" \
   $(( PERSIST_MB * 1024 / 4 )) >/dev/null
+
+# dimensione reale della partizione 3 (parted arrotonda al MiB)
+P3_MB=$(( TOTAL_MB - 1 - SYS_MB - PERSIST_MB ))
+[ "$P3_MB" -ge "$(( SQL_MB + 32 ))" ] || die "slot B effettivo ${P3_MB} MiB: insufficiente per ${SQL_MB} MiB"
+log "filesystem FAT32 dello slot B (vuoto, pronto per l'aggiornamento)"
+mformat -i "$IMG@@$OFF3" -F -T $(( P3_MB * 2048 )) -v NIGHTOS-B -H 32 -s 32
 
 log "preparazione /boot (kernel, initramfs, GRUB)"
 STAGE="$BUILD/esp-stage"
@@ -132,6 +146,9 @@ SYSSTAGE="$BUILD/system-stage"
 rm -rf "$SYSSTAGE"; mkdir -p "$SYSSTAGE/system"
 cp "$SQUASH" "$SYSSTAGE/system/nightos.squashfs"
 ( cd "$SYSSTAGE/system" && sha256sum nightos.squashfs > nightos.squashfs.sha256 )
+# Stato A/B: slot A attivo e confermato, slot B vuoto. Lo legge l'initramfs
+# prima di montare il sistema (active/known_good/trials).
+printf 'version=1\nactive=a\nknown_good=a\ntrials=0\n' > "$SYSSTAGE/system/slot-state"
 {
   echo "NightOS - sistema Live"
   echo "build: $(date -Is)"
@@ -165,6 +182,7 @@ od -A d -t x1 -j 510 -N 2 "$IMG"
 echo "--- etichette partizioni ---"
 blkid -p -O "$OFF1" "$IMG" || true
 blkid -p -O "$OFF2" "$IMG" || true
+blkid -p -O "$OFF3" "$IMG" || true
 
 log "checksum immagine"
 ( cd "$OUTDIR" && sha256sum "$(basename "$IMG")" > "$(basename "$IMG").sha256" )

@@ -1,0 +1,142 @@
+name: release
+
+# Pubblicazione di una release NightOS. NON parte da sola sui push: si esegue
+# manualmente e pubblica solo se "publish" e' true. La chiave privata di firma
+# arriva dal secret NIGHTOS_SIGNING_KEY (mai nel repository, mai nei log).
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Versione della release (es. 1.1)"
+        required: true
+      publish:
+        description: "Pubblica la release GitHub (true/false)"
+        required: true
+        default: "false"
+
+permissions:
+  contents: write
+
+env:
+  VERSION_RE: '^[0-9]+(\.[0-9]+)*$'
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: strumenti di build
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends \
+            mmdebstrap mtools xorriso squashfs-tools parted dosfstools \
+            e2fsprogs grub2-common grub-pc-bin grub-efi-amd64-bin cpio \
+            python3 openssl
+
+      - name: valida la versione richiesta
+        env:
+          NIGHTOS_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          if ! printf '%s' "$NIGHTOS_VERSION" | grep -Eq "$VERSION_RE"; then
+            echo "versione non valida: '$NIGHTOS_VERSION' (atteso X.Y oppure X.Y.Z)" >&2
+            exit 1
+          fi
+
+      - name: NIGHTOS_VERSION
+        env:
+          NIGHTOS_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          sed -i "s/^NIGHTOS_VERSION=.*/NIGHTOS_VERSION=\"${NIGHTOS_VERSION}\"/" config/build.conf
+          grep -qx "NIGHTOS_VERSION=\"${NIGHTOS_VERSION}\"" config/build.conf
+
+      - name: build (sistema, initramfs, squashfs, ISO, immagine)
+        run: |
+          set -euo pipefail
+          ./scripts/build.sh prepare
+          ./scripts/build.sh configure
+          ./scripts/build.sh initramfs
+          ./scripts/build.sh squashfs
+          ./scripts/build.sh iso
+          ./scripts/build.sh image
+          ./scripts/build.sh verify
+
+      - name: verifica che il secret corrisponda alla chiave pubblica del repository
+        env:
+          NIGHTOS_SIGNING_KEY: ${{ secrets.NIGHTOS_SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          KEYDIR=$(mktemp -d)
+          trap 'rm -rf "$KEYDIR"' EXIT
+          umask 077
+          printf '%s\n' "$NIGHTOS_SIGNING_KEY" > "$KEYDIR/update-signing-key.pem"
+          grep -q '^-----BEGIN .*PRIVATE KEY-----$' "$KEYDIR/update-signing-key.pem" \
+            || { echo "secret NIGHTOS_SIGNING_KEY non e' una chiave PEM" >&2; exit 1; }
+          chmod 0600 "$KEYDIR/update-signing-key.pem"
+          openssl pkey -in "$KEYDIR/update-signing-key.pem" -noout -text 2>/dev/null \
+            | head -1 | grep -q '^ED25519 Private-Key:' \
+            || { echo "secret NIGHTOS_SIGNING_KEY non e' una chiave privata Ed25519" >&2; exit 1; }
+          openssl pkey -in "$KEYDIR/update-signing-key.pem" -pubout -out "$KEYDIR/derived.pem"
+          openssl pkey -pubin -in "$KEYDIR/derived.pem" -outform DER \
+            | sha256sum | cut -d' ' -f1 > "$KEYDIR/derived.sha"
+          openssl pkey -pubin -in config/system/update-pubkey.pem -outform DER \
+            | sha256sum | cut -d' ' -f1 > "$KEYDIR/trusted.sha"
+          cmp -s "$KEYDIR/derived.sha" "$KEYDIR/trusted.sha" \
+            || { echo "il secret non corrisponde a config/system/update-pubkey.pem: release rifiutata" >&2; exit 1; }
+          echo "secret coerente con la chiave pubblica del repository"
+
+      - name: firma dei metadati
+        env:
+          NIGHTOS_SIGNING_KEY: ${{ secrets.NIGHTOS_SIGNING_KEY }}
+          NIGHTOS_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          # La chiave arriva solo come secret; viene scritta fuori dal workspace
+          # con permessi 0600 e cancellata sempre, anche in caso di errore.
+          KEYDIR=$(mktemp -d)
+          trap 'rm -rf "$KEYDIR"' EXIT
+          umask 077
+          printf '%s\n' "$NIGHTOS_SIGNING_KEY" > "$KEYDIR/update-signing-key.pem"
+          chmod 0600 "$KEYDIR/update-signing-key.pem"
+          ./scripts/nightos-release.sh \
+            --squashfs build/squashfs/nightos.squashfs \
+            --version "$NIGHTOS_VERSION" \
+            --key "$KEYDIR/update-signing-key.pem" \
+            --out dist/release
+
+      - name: artefatti del job
+        uses: actions/upload-artifact@v4
+        with:
+          name: nightos-${{ inputs.version }}
+          if-no-files-found: error
+          path: |
+            dist/NightOS-x86_64.iso
+            dist/NightOS.img
+            dist/release/nightos-update.txt
+            dist/release/nightos-update.txt.sig
+            dist/release/nightos.squashfs
+
+      - name: pubblicazione
+        if: ${{ inputs.publish == 'true' }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          NIGHTOS_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          gh release create "v${NIGHTOS_VERSION}" \
+            "dist/NightOS-x86_64.iso#NightOS ${NIGHTOS_VERSION} ISO" \
+            "dist/NightOS.img#NightOS ${NIGHTOS_VERSION} immagine USB" \
+            "dist/release/nightos-update.txt#metadati firmati" \
+            "dist/release/nightos-update.txt.sig#firma Ed25519" \
+            "dist/release/nightos.squashfs#immagine di sistema" \
+            --title "NightOS ${NIGHTOS_VERSION}" \
+            --notes "NightOS ${NIGHTOS_VERSION}. Aggiornamento: sudo update nightos"
+          for want in nightos-update.txt nightos-update.txt.sig nightos.squashfs; do
+            gh release view "v${NIGHTOS_VERSION}" --json assets \
+              --jq '.assets[].name' | grep -qx "$want" \
+              || { echo "asset mancante nella release: $want" >&2; exit 1; }
+          done

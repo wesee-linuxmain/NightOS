@@ -62,6 +62,11 @@ stage_inputs() {
   rm -rf "$INPUTS"
   mkdir -p "$INPUTS"
   cp -a "$PROJECT_DIR/config/system" "$INPUTS/config"
+  # Il branding XFCE (pannello, wallpaper, icone, xfconf) sta in config/xfce:
+  # senza questa copia configure-rootfs non lo trova e il desktop resta con i
+  # valori predefiniti di XFCE, compreso il compositing attivo (costo CPU su
+  # schede senza accelerazione) e il pannello senza launcher del progetto.
+  cp -a "$PROJECT_DIR/config/xfce" "$INPUTS/config/xfce"
   # permessi speciali da ripristinare (setuid/setgid persi nell'estrazione)
   cp -a "$PROJECT_DIR/config/system-modes.list" "$INPUTS/config/system-modes.list"
   cp -a "$PROJECT_DIR/config/system-owners.list" "$INPUTS/config/system-owners.list"
@@ -110,7 +115,8 @@ phase_configure() {
   [ -d "$ROOTFS/etc" ] || die "rootfs assente: eseguire prima 'rootfs'"
   bash "$PROJECT_DIR/scripts/fix-ownership.sh" || die "proprietari del rootfs non normalizzabili"
   stage_inputs
-  BUILD_ROOT="$BUILD_ROOT" "$NS" bash "$INPUTS/apply-config.sh" 2>&1 | tee "$LOGDIR/configure.log"
+  BUILD_ROOT="$BUILD_ROOT" NIGHTOS_VERSION="$NIGHTOS_VERSION" \
+    "$NS" bash "$INPUTS/apply-config.sh" 2>&1 | tee "$LOGDIR/configure.log"
   log "configurazione completata"
 }
 
@@ -130,8 +136,10 @@ phase_squashfs() {
   local out="$OUT/squashfs/nightos.squashfs"
   wipe_path "$OUT/squashfs"
   "$NS" mkdir -p "$OUT/squashfs"
+  # -no-exports: nessun NFS in NightOS, la tabella di export non serve e il
+  # kernel non deve costruirla nel path di lookup (metadati piu' piccoli).
   "$NS" mksquashfs "$ROOTFS" "$out" \
-    -comp zstd -Xcompression-level 19 -b 1M -noappend \
+    -comp zstd -Xcompression-level 19 -b 1M -noappend -no-exports \
     -e proc sys dev run tmp var/tmp var/cache/apt var/lib/apt/lists var/log/journal 'boot/initrd.img-*' \
     2>&1 | tee "$LOGDIR/squashfs.log" | grep -E 'Filesystem size|Compression|Number of files|Number of inodes' || true
   [ -f "$out" ] || die "squashfs non creato"
@@ -167,15 +175,19 @@ phase_all() {
   phase_verify
 }
 
-case "${1:-all}" in
-  prepare)   phase_prepare ;;
-  rootfs)    shift; phase_rootfs "${1:-}" ;;
-  configure) phase_configure ;;
-  initramfs) phase_initramfs ;;
-  squashfs)  phase_squashfs ;;
-  image)     phase_image ;;
-  iso)       phase_iso ;;
-  verify)    phase_verify ;;
-  all)       phase_all ;;
-  *) echo "uso: $0 [prepare|rootfs [--force]|configure|initramfs|squashfs|image|iso|verify|all]"; exit 1 ;;
-esac
+USAGE="uso: $0 [prepare|rootfs [--force]|configure|initramfs|squashfs|image|iso|verify|all] [fase ...]"
+[ $# -gt 0 ] || set -- all
+while [ $# -gt 0 ]; do
+  case "$1" in
+    prepare)   phase_prepare;   shift ;;
+    rootfs)    shift; phase_rootfs "${1:-}"; [ "${1:-}" = --force ] && shift ;;
+    configure) phase_configure; shift ;;
+    initramfs) phase_initramfs; shift ;;
+    squashfs)  phase_squashfs;  shift ;;
+    image)     phase_image;     shift ;;
+    iso)       phase_iso;       shift ;;
+    verify)    phase_verify;    shift ;;
+    all)       phase_all;       shift ;;
+    *) echo "$USAGE" >&2; exit 1 ;;
+  esac
+done

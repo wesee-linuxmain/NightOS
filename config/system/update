@@ -1,0 +1,41 @@
+#!/bin/bash
+# update - aggiornamento di NightOS dalla riga di comando.
+#
+#   sudo update nightos
+#
+# Il comando e' volutamente minimo: esiste solo per offrire l'interfaccia
+# "update nightos" e inoltra tutto al motore A/B
+# (/usr/local/sbin/nightos-update-system). Non sostituisce nessun comando
+# Debian: in questa immagine non esiste altri che si chiami "update", e la
+# verifica di build lo controlla (niente file sovrascritti per errore).
+set -u
+
+usage() {
+    cat <<'EOF'
+uso: update nightos [--check] [--status]
+
+  sudo update nightos            installa l'ultima release NightOS e la verifica
+  sudo update nightos --check    controlla soltanto se c'e' una nuova release
+  sudo update nightos --status   mostra gli slot (attivo, confermato, versioni)
+
+NightOS si aggiorna per immagine di sistema: la nuova release viene scritta
+nello slot inattivo (A/B), verificata e attivata al riavvio. Se non parte, il
+sistema torna da solo allo slot precedente.
+EOF
+}
+
+case "${1:-}" in
+    nightos)
+        shift
+        exec /usr/local/sbin/nightos-update-system "$@"
+        ;;
+    ''|-h|--help|help)
+        usage
+        exit 0
+        ;;
+    *)
+        printf "update: destinazione \"%s\" non supportata (l'unica prevista e' nightos)\n" "$1" >&2
+        printf 'uso: sudo update nightos\n' >&2
+        exit 2
+        ;;
+esac

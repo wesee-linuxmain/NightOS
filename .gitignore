@@ -3,6 +3,10 @@
 
 # Immagini e distribuzioni compilate
 dist/
+build/
+tools/
+var/
+logs/
 
 # File temporanei
 *.tmp

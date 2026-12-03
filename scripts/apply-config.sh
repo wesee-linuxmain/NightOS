@@ -8,6 +8,13 @@ BUILD_ROOT="${BUILD_ROOT:-/var/tmp/nightos-build}"
 ROOTFS="$BUILD_ROOT/rootfs"
 INPUTS="$BUILD_ROOT/inputs"
 CONFIG_DIR="$ROOTFS/tmp/nightos-config"
+# La versione della distribuzione arriva dalla configurazione centrale: senza,
+# /etc/nightos-release resterebbe fermo alla versione scritta nello script e
+# l'aggiornatore A/B non vedrebbe mai una release piu' recente.
+if [ -r "$INPUTS/config/build.conf" ]; then
+  . "$INPUTS/config/build.conf"
+fi
+NIGHTOS_VERSION="${NIGHTOS_VERSION:-1.0}"
 
 [ -d "$ROOTFS/etc" ] || { printf 'apply-config: rootfs assente (%s)\n' "$ROOTFS" >&2; exit 1; }
 [ -d "$INPUTS/config" ] || { printf 'apply-config: input assenti (%s)\n' "$INPUTS" >&2; exit 1; }
@@ -42,4 +49,5 @@ mount --make-rslave "$ROOTFS/dev" 2>/dev/null || true
 chroot "$ROOTFS" /usr/bin/env -i \
   PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
   HOME=/root TERM=dumb LC_ALL=C DEBIAN_FRONTEND=noninteractive \
+  NIGHTOS_VERSION="$NIGHTOS_VERSION" \
   /bin/bash /tmp/nightos-config/configure-rootfs.sh /tmp/nightos-config

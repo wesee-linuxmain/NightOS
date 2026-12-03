@@ -1,12 +1,13 @@
 # NightOS 1.0 - elenco pacchetti del rootfs (configurazione minimale)
 # Base: Debian 13 "trixie" amd64 (stable, 13.7). Installazione --no-install-recommends.
 # Ogni voce riporta accanto la propria motivazione; le applicazioni richieste
-# sono LibreWolf, Nemo e Konsole.
+# sono LibreWolf, Nemo, Konsole e la suite LibreOffice completa.
 #
 # Regola: qui c'e' solo cio' che serve al sistema per avviarsi, gestirsi e offrire
-# le tre applicazioni richieste (LibreWolf, Nemo, Konsole). Tutto il resto si
-# installa con APT quando serve. Niente doppioni: un solo browser, un solo file
-# manager, un solo terminale, nessun ambiente di sviluppo.
+# le applicazioni richieste (LibreWolf, Nemo, Konsole, LibreOffice). Tutto il
+# resto si installa con APT quando serve. Niente doppioni: un solo browser, un
+# solo file manager, un solo terminale, una sola suite office, nessun ambiente
+# di sviluppo.
 #
 # LibreWolf non e' nei repository Debian e non compare qui: configure-rootfs.sh
 # lo installa dal repository ufficiale del progetto (config/system/apt/) e
@@ -93,6 +94,30 @@ nemo                          # file manager (Cinnamon, disponibile in trixie)
 libgdk-pixbuf2.0-bin        # anteprime (miniature) delle immagini in Nemo
 konsole                       # terminale (KDE, disponibile in trixie)
 
+# --- suite office (LibreOffice) ---
+# Le sei applicazioni richieste, dai repository Debian 13 (trixie): Writer, Calc,
+# Impress, Draw, Base, Math. Il meta-pacchetto "libreoffice" non e' usato: ogni
+# componente e' elencato per nome, cosi' l'elenco dice cosa c'e' e niente entra
+# per effetto collaterale. Base usa il motore embedded Firebird (C++) e non
+# HSQLDB: quest'ultimo dipende da un JRE completo (~200 MiB) che qui non serve.
+libreoffice-writer            # Writer: documenti di testo (ODF, DOCX)
+libreoffice-calc              # Calc: fogli di calcolo (ODF, XLSX)
+libreoffice-impress           # Impress: presentazioni (ODF, PPTX)
+libreoffice-draw              # Draw: disegno vettoriale; apre anche i PDF
+libreoffice-base              # Base: database
+libreoffice-math              # Math: formule
+libreoffice-gtk3              # integrazione GTK3: dialoghi, tema e font di XFCE
+libreoffice-sdbc-firebird     # motore embedded di Base (nessun requisito Java)
+# Lingue: l'inglese (en-US) e' la lingua nativa del programma e non ha un
+# pacchetto di traduzione; l'italiano ha interfaccia, guida e correttore.
+libreoffice-l10n-it           # interfaccia in italiano (scelta al primo avvio)
+libreoffice-help-it           # guida in italiano (F1)
+libreoffice-help-en-us        # guida in inglese (F1)
+hunspell-it                   # correttore ortografico italiano
+hunspell-en-us                # correttore ortografico inglese
+hyphen-it                     # sillabazione italiana
+hyphen-en-us                  # sillabazione inglese
+
 # --- montaggio dispositivi USB e privilegi ---
 udisks2                       # montaggio/smontaggio dischi da Nemo
 gvfs                          # volumi, cestino, reti locali per Nemo
@@ -121,6 +146,9 @@ pavucontrol                   # scelta dispositivi e volumi per applicazione
 
 # --- servizi di sistema usati da NightOS ---
 e2fsprogs                     # mkfs.ext4/fsck.ext4 della persistenza
+curl                          # aggiornamenti A/B: HTTPS con ripresa del download
+fdisk                         # sfdisk: migrazione del supporto al layout A/B
+dosfstools                    # mkfs.vfat: creazione dello slot B
 squashfs-tools                # mksquashfs/unsquashfs per nightos-update --rebuild/--rollback
 tar                           # backup e ripristino
 zstd                          # compressione dei backup

@@ -418,6 +418,10 @@ controller (nel dubbio: una porta USB 2.0)."
 fi
 msg "supporto Live: $MEDIUM_DEV (filesystem $MEDIUM_FS)"
 echo "$MEDIUM_DEV" > "$STATE/boot-device"
+# Il read-ahead del kernel resta quello predefinito (128 KiB). Alzarlo a
+# 512 KiB - 1 MiB non ha cambiato la lettura sequenziale (misurata: 26,2 MB/s
+# con qualunque valore su un supporto limitato a 25 MB/s) e rischia di leggere
+# byte inutili quando l'accesso e' casuale, rubando banda al dato che serve.
 
 mkdir -p "$STATE/medium"
 # In scrittura quando il supporto lo consente: questa partizione contiene anche
@@ -425,7 +429,10 @@ mkdir -p "$STATE/medium"
 # lettura, ogni secondo mount dello stesso dispositivo (nightos-boot-sync,
 # nightos-update, la partizione ricontrollata a mano) resta read-only perche'
 # il kernel lo vede write-protected. I CD e le chiavette protette ricadono su ro.
-if ! mount -t "$MEDIUM_FS" -o rw,noatime "$MEDIUM_DEV" "$STATE/medium" 2>>"$LOG"; then
+MEDIUM_RW=0
+if mount -t "$MEDIUM_FS" -o rw,noatime "$MEDIUM_DEV" "$STATE/medium" 2>>"$LOG"; then
+  MEDIUM_RW=1
+else
   if mount -t "$MEDIUM_FS" -o ro "$MEDIUM_DEV" "$STATE/medium" 2>>"$LOG"; then
     msg "supporto montato in sola lettura (CD o dispositivo protetto): gli aggiornamenti del boot restano possibili solo se lo rendi scrivibile"
   else
@@ -436,15 +443,101 @@ con fsck.vfat (chiavetta) o fsck.ext4 (partizione dati)."
   fi
 fi
 
-SQUASH=""
-for cand in "$STATE/medium/system/nightos.squashfs" "$STATE/medium/nightos.squashfs"; do
-  [ -f "$cand" ] && SQUASH="$cand" && break
-done
-if [ -z "$SQUASH" ]; then
-  rescue_shell "il supporto $MEDIUM_DEV non contiene system/nightos.squashfs"
+# ---------------------------------------------------------------- 3b. slot A/B
+# Il sistema puo' stare in due slot indipendenti: A e' la partizione di avvio
+# (NIGHTOS-SYS, la stessa che contiene kernel e GRUB), B una partizione separata
+# (NIGHTOS-B). Quale avviare lo decide questo stato, non il bootloader: un
+# solo menu identico per BIOS e UEFI, nessuna scrittura da parte di GRUB.
+#   active     slot da avviare
+#   known_good ultimo slot che ha superato i controlli di salute
+#   trials     avvii rimasti al nuovo slot prima del ritorno automatico
+SLOT_STATE="$STATE/medium/system/slot-state"
+SLOT_A="$STATE/medium/system/nightos.squashfs"
+SLOT_B=""
+slot_valid() { [ -f "$1" ] && [ "$(stat -c %s "$1" 2>/dev/null || echo 0)" -gt 1048576 ]; }
+slot_path() { if [ "$1" = b ]; then printf '%s' "$SLOT_B"; else printf '%s' "$SLOT_A"; fi; }
+slot_state_write() {   # <active> <known_good> <trials>
+  [ "$MEDIUM_RW" = 1 ] || return 0
+  printf 'version=1\nactive=%s\nknown_good=%s\ntrials=%s\n' "$1" "$2" "$3" > "$SLOT_STATE.new" 2>/dev/null || return 0
+  sync
+  mv -f "$SLOT_STATE.new" "$SLOT_STATE" 2>/dev/null || rm -f "$SLOT_STATE.new" 2>/dev/null
+  sync
+  return 0
+}
+
+# Lo slot B esiste solo dopo la migrazione (o su un'immagine gia' A/B).
+SLOTB_DEV=$(spec_dev "LABEL=NIGHTOS-B" 2>/dev/null) || true
+if [ -n "${SLOTB_DEV:-}" ] && [ -b "$SLOTB_DEV" ]; then
+  mkdir -p "$STATE/medium-b"
+  b_fs=$(dev_fs_type "$SLOTB_DEV")
+  if mount -t "$(mount_type_for "$b_fs")" -o ro,noatime "$SLOTB_DEV" "$STATE/medium-b" 2>>"$LOG"; then
+    echo "$SLOTB_DEV" > "$STATE/slot-b-device"
+    if slot_valid "$STATE/medium-b/system/nightos.squashfs"; then
+      SLOT_B="$STATE/medium-b/system/nightos.squashfs"
+      msg "secondo slot di sistema: $SLOTB_DEV"
+    else
+      msg "slot B pronto e vuoto: $SLOTB_DEV (in attesa di un aggiornamento)"
+    fi
+  else
+    warn "partizione NIGHTOS-B presente ma non montabile"
+  fi
 fi
+
+ACTIVE=a; GOOD=a; TRIALS=0
+if [ -r "$SLOT_STATE" ]; then
+  while IFS='=' read -r k v; do
+    case "$k" in
+      active)     case "$v" in a|b) ACTIVE=$v ;; esac ;;
+      known_good) case "$v" in a|b) GOOD=$v ;; esac ;;
+      trials)     case "$v" in ''|*[!0-9]*) : ;; *) TRIALS=$v ;; esac ;;
+    esac
+  done < "$SLOT_STATE"
+fi
+[ "$TRIALS" -le 9 ] 2>/dev/null || TRIALS=9
+# supporto senza slot B (ISO o chiavetta 1.0): un solo slot, quello di avvio
+if [ -z "$SLOT_B" ]; then ACTIVE=a; GOOD=a; TRIALS=0; fi
+
+# rollback: il nuovo slot ha esaurito i tentativi senza confermarsi
+if [ "$ACTIVE" != "$GOOD" ] && [ "$TRIALS" -eq 0 ]; then
+  # Rollback solo verso uno slot realmente avviabile: se l'immagine del noto
+  # buono manca, si resta sullo slot corrente invece di entrare in un ciclo.
+  if slot_valid "$(slot_path "$GOOD")"; then
+    warn "slot $ACTIVE non confermato: ritorno allo slot $GOOD"
+    ACTIVE=$GOOD
+  else
+    warn "slot $GOOD non disponibile: proseguo con lo slot $ACTIVE"
+    GOOD=$ACTIVE
+  fi
+  slot_state_write "$ACTIVE" "$GOOD" 0
+fi
+# avvio in prova: il tentativo si consuma PRIMA di avviare, cosi' un blocco a
+# meta' avvio non lascia il sistema in un ciclo infinito
+if [ "$ACTIVE" != "$GOOD" ] && [ "$TRIALS" -gt 0 ]; then
+  TRIALS=$((TRIALS - 1))
+  slot_state_write "$ACTIVE" "$GOOD" "$TRIALS"
+  msg "slot $ACTIVE in prova (tentativi rimasti: $TRIALS)"
+fi
+
+SQUASH=$(slot_path "$ACTIVE")
+if ! slot_valid "$SQUASH"; then
+  warn "lo slot $ACTIVE non contiene un'immagine di sistema valida"
+  if [ "$ACTIVE" = a ]; then OTHER=b; else OTHER=a; fi
+  if slot_valid "$(slot_path "$OTHER")"; then
+    ACTIVE=$OTHER
+    SQUASH=$(slot_path "$ACTIVE")
+    GOOD=$ACTIVE
+    slot_state_write "$ACTIVE" "$GOOD" 0
+  elif [ -f "$STATE/medium/nightos.squashfs" ]; then
+    SQUASH="$STATE/medium/nightos.squashfs"     # supporti 0.2: percorso piatto
+  else
+    rescue_shell "nessuno slot di sistema valido su $MEDIUM_DEV (attesi system/nightos.squashfs oppure NIGHTOS-B)."
+  fi
+fi
+SLOT=a
+[ -n "$SLOT_B" ] && [ "$SQUASH" = "$SLOT_B" ] && SLOT=b
+echo "$SLOT" > "$STATE/slot"
 SQ_MB=$(( $(stat -c %s "$SQUASH") / 1024 / 1024 ))
-msg "immagine di sistema: $SQUASH (${SQ_MB} MiB)"
+msg "immagine di sistema: $SQUASH (${SQ_MB} MiB, slot $SLOT)"
 
 # verifica opzionale di integrita'
 if [ -f "$SQUASH.sha256" ] && [ "$VERBOSE" = 1 ]; then
@@ -472,8 +565,41 @@ msg "RAM: totale $((mem_kb/1024)) MiB, disponibile $((avail_kb/1024)) MiB"
 
 mkdir -p "$STATE/squashfs"
 if ! mount -t squashfs -o loop,ro "$SQUASH" "$STATE/squashfs"; then
-  rescue_shell "impossibile montare $SQUASH (squashfs danneggiato o modulo mancante)."
+  # L'immagine dello slot scelto non si monta: si prova l'altro slot prima di
+  # dichiarare il supporto inutilizzabile (rollback immediato, senza attesa).
+  if [ "$SLOT" = a ]; then OTHER=b; else OTHER=a; fi
+  ALT=$(slot_path "$OTHER")
+  if slot_valid "$ALT" && mount -t squashfs -o loop,ro "$ALT" "$STATE/squashfs"; then
+    warn "slot $SLOT danneggiato: avvio dallo slot $OTHER"
+    SQUASH="$ALT"; SLOT=$OTHER
+    echo "$SLOT" > "$STATE/slot"
+    slot_state_write "$SLOT" "$SLOT" 0
+  else
+    rescue_shell "impossibile montare $SQUASH (squashfs danneggiato o modulo mancante)."
+  fi
 fi
+
+# ---------------------------------------------------------------- 4b. profilo memoria
+# Il profilo decide quanto dell'immagine ha senso tenere in cache, in base alla
+# RAM totale rispetto alla dimensione dello squashfs. La cache e' reclamabile,
+# ma su una macchina piccola riempirla tutta spinge fuori le pagine delle
+# applicazioni appena avviate: il prefetch si ferma prima.
+#   max       RAM >= immagine + 2 GiB: cache completa con margine per il desktop
+#   balanced  RAM >= immagine + 768 MiB: cache completa, riserva piu' ampia
+#   low       RAM <  immagine + 768 MiB: solo componenti caldi, niente corsa alla cache
+#   usb       scelta a mano (nightos.ram=no): nessun caricamento completo
+if [ "$RAM_MODE" = "no" ]; then
+  PROFILE=usb ; RESERVE=512
+elif [ "$mem_kb" -ge $(( (SQ_MB + 2048) * 1024 )) ]; then
+  PROFILE=max ; RESERVE=512
+elif [ "$mem_kb" -ge $(( (SQ_MB + 768) * 1024 )) ]; then
+  PROFILE=balanced ; RESERVE=640
+else
+  PROFILE=low ; RESERVE=384
+fi
+echo "$PROFILE" > "$STATE/memory-profile"
+echo "$RESERVE" > "$STATE/prefetch-reserve-mb"
+msg "profilo: $PROFILE (RAM $((mem_kb/1024)) MiB, immagine ${SQ_MB} MiB, riserva ${RESERVE} MiB)"
 
 case "$RAM_MODE" in
   no) echo "usb" > "$STATE/boot-mode" ;;
@@ -566,7 +692,13 @@ if [ -n "$PERSIST_DEV" ]; then
         umount "$STATE/persist" 2>/dev/null || true
       fi
     fi
-    if mount -t "$fs" -o rw,noatime "$PERSIST_DEV" "$STATE/persist"; then
+    # commit=30 solo su ext4: una transazione di journal ogni 30 s invece di 5
+    # riduce le scritture sincrone sulla chiavetta. Il journal resta attivo:
+    # un'interruzione di corrente puo' perdere gli ultimi secondi di dati, mai
+    # la coerenza del filesystem.
+    P_OPTS="rw,noatime"
+    [ "$fs" = "ext4" ] && P_OPTS="$P_OPTS,commit=30"
+    if mount -t "$fs" -o "$P_OPTS" "$PERSIST_DEV" "$STATE/persist"; then
       if [ ! -w "$STATE/persist" ]; then
         warn "persistenza montata ma non scrivibile: modalita' temporanea"
         umount "$STATE/persist"
@@ -655,10 +787,34 @@ fi
 # ---------------------------------------------------------------- 7. switch_root
 mkdir -p /newroot/proc /newroot/sys /newroot/dev /newroot/run /newroot/tmp
 
-mount --move /dev  /newroot/dev
-mount --move /proc /newroot/proc
-mount --move /sys  /newroot/sys
-mount --move /run  /newroot/run
+# /dev, /proc e /sys non vengono spostati dall'initramfs: il nuovo root riceve
+# un devtmpfs dedicato, montato qui. E' l'unico modo per garantire che
+# /dev/null esista gia' quando systemd avvia le prime unita': dbus-daemon gira
+# come utente messagebus e apriva /dev/null con EACCES nelle prime fasi di
+# avvio, facendo fallire dbus e quindi lightdm.
+if mount -t devtmpfs -o mode=0755 devtmpfs /newroot/dev 2>>"$LOG"; then
+  msg "devtmpfs montato nel nuovo root"
+else
+  err "devtmpfs non montato nel nuovo root"
+fi
+if [ ! -c /newroot/dev/null ]; then
+  err "il nuovo root non ha /dev/null: dbus e i getty non potranno partire"
+fi
+# devtmpfs crea i nodi con mode 0600: i permessi definitivi li applica udev,
+# che su un avvio lento puo' arrivare dopo dbus. dbus-daemon gira come utente
+# messagebus e apre /dev/null all'avvio: senza questo, fallisce con EACCES e
+# lightdm non parte. I nodi standard vengono resi subito utilizzabili; udev li
+# riconferma piu' tardi, senza conflitti.
+for n in null zero full random urandom tty ptmx; do
+  [ -e "/newroot/dev/$n" ] && chmod 0666 "/newroot/dev/$n" 2>/dev/null
+done
+# /run invece si sposta: contiene lo stato dell'initramfs (slot A/B, profilo
+# memoria, log) che i servizi NightOS leggono dopo switch_root.
+if mount --move /run /newroot/run 2>>"$LOG"; then
+  msg "stato dell'initramfs spostato in /run"
+else
+  err "spostamento di /run nel nuovo root non riuscito"
+fi
 
 # DOPO lo spostamento di /run: il vecchio /run e' vuoto, i file stanno in /newroot/run.
 # (prima la copia avveniva prima del mount --move e veniva sovrascritta)

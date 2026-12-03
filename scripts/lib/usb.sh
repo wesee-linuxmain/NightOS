@@ -34,34 +34,42 @@ for i in range(4):
 PY
 }
 
-# _usb_mbr_set_size DEV|FILE NUM BYTES: riscrive una voce della tabella MBR.
-_usb_mbr_set_size() {
-  python3 - "$1" "$2" "$3" <<'PY'
+# _usb_mbr_set_entry DEV|FILE NUM [START_BYTES] [SIZE_BYTES] [TYPE]: riscrive
+# una voce della tabella MBR; un argomento vuoto mantiene il valore attuale.
+_usb_mbr_set_entry() {
+  python3 - "$1" "$2" "${3:-}" "${4:-}" "${5:-}" <<'PY'
 import struct, sys
-p, num, newsize = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
+p, num = sys.argv[1], int(sys.argv[2])
+start_b, size_b, ptype = sys.argv[3], sys.argv[4], sys.argv[5]
 with open(p, 'r+b') as f:
     mbr = bytearray(f.read(512))
     if len(mbr) < 512 or bytes(mbr[510:512]) != b'\x55\xaa':
         sys.exit(2)
     off = 446 + (num-1)*16
-    start, _ = struct.unpack('<II', bytes(mbr[off+8:off+16]))
-    if start == 0:
+    cur_start, cur_size = struct.unpack('<II', bytes(mbr[off+8:off+16]))
+    s0 = int(start_b) // 512 if start_b else cur_start
+    z0 = int(size_b) // 512 if size_b else cur_size
+    if s0 <= 0 or z0 <= 0:
         sys.exit(3)
-    sectors = newsize // 512
-    end = start + sectors - 1
-    resources = {'start': start, 'size': sectors}
-    struct.pack_into('<II', mbr, off+8, resources['start'], resources['size'])
-    # CHS di fine coerenti (limite 1023/254/63); se oltre, valore di saturazione
+    end = s0 + z0 - 1
     c = min(1023, end // (255*63))
-    h = min(254, (end // 63) % 255)
-    s = (end % 63) + 1
-    mbr[off+5] = h
-    mbr[off+6] = ((c >> 2) & 0xC0) | s
+    mbr[off+0] = 0x00
+    mbr[off+1] = min(254, (end // 63) % 255)
+    mbr[off+2] = (end % 63) + 1
+    mbr[off+3] = min(255, end // (255*63))
+    if ptype:
+        mbr[off+4] = int(ptype, 16)
+    mbr[off+5] = min(254, (end // 63) % 255)
+    mbr[off+6] = ((c >> 2) & 0xC0) | (end % 63) + 1
     mbr[off+7] = c & 0xFF
+    struct.pack_into('<II', mbr, off+8, s0, z0)
     f.seek(0)
     f.write(mbr)
 PY
 }
+
+# _usb_mbr_set_size DEV|FILE NUM BYTES: variante che conserva inizio e tipo.
+_usb_mbr_set_size() { _usb_mbr_set_entry "$1" "$2" "" "$3" ""; }
 
 # usb_part_table DEV|FILE: "<numero> <inizio> <dimensione>" in byte, numerico.
 usb_part_table() {
@@ -92,6 +100,7 @@ usb_part_gap() {
   printf '%s' $(( size - end ))
 }
 
+# _usb_mbr_set_entry DEV|FILE NUM START_BYTES SIZE_BYTES TYPE: riscrive una
 # usb_image_prefix_bytes FILE: fine della prima partizione (area di sistema).
 usb_image_prefix_bytes() {
   local row
@@ -169,6 +178,10 @@ usb_expand_persist() {
   if [ $(( newsize - csize )) -lt 1048576 ]; then
     return 0            # occupa gia' tutta la chiavetta
   fi
+  # con lo slot B in fondo al disco p2 non puo' crescere senza spostarlo
+  if usb_part_table "$dev" | awk '$1 == 3 {found=1} END {exit !found}'; then
+    return 0
+  fi
   if [ -b "$dev" ]; then
     parted -s "$dev" unit s resizepart 2 100% >/dev/null 2>&1 || return 1
     partprobe "$dev" >/dev/null 2>&1 || true
@@ -181,9 +194,12 @@ usb_expand_persist() {
 }
 
 # usb_write_adaptive SORGENTE DESTINAZIONE [PREFISSO]: copia solo l'area di
-# sistema e crea la persistenza alla dimensione reale del supporto.
+# sistema (MBR + slot A) e ricrea persistenza e slot B alla dimensione reale
+# del supporto. Con tre partizioni p3 resta in fondo al disco e p2 occupa lo
+# spazio intermedio: l'immagine non viene mai copiata per intero.
 usb_write_adaptive() {
   local src="$1" dst="$2" prefix="${3:-}" row start size newsize
+  local b_row b_size p3_start p3_size p2_start
   [ -n "$prefix" ] || prefix=$(usb_image_prefix_bytes "$src") || return 1
   size=$(usb_size_bytes "$dst") || return 1
   [ "$size" -gt "$prefix" ] || return 1
@@ -191,18 +207,46 @@ usb_write_adaptive() {
      conv=notrunc status=none || return 1
   row=$(usb_part_table "$src" | awk '$1 == 2')
   [ -n "$row" ] || return 1
-  start=$(printf '%s\n' "$row" | awk '{print $2}')
-  newsize=$(( ((size - start) / 1048576) * 1048576 ))
-  [ "$newsize" -gt 0 ] || return 1
-  _usb_mbr_set_size "$dst" 2 "$newsize" || return 1
-  usb_persist_create "$dst" "$start" "$newsize" || return 1
+  p2_start=$(printf '%s\n' "$row" | awk '{print $2}')
+  b_row=$(usb_part_table "$src" | awk '$1 == 3')
+  if [ -n "$b_row" ]; then
+    # immagine A/B: lo slot B mantiene la dimensione dell'immagine e va in fondo
+    b_size=$(printf '%s\n' "$b_row" | awk '{print $3}')
+    p3_start=$(( ((size - b_size) / 1048576) * 1048576 ))
+    [ "$p3_start" -gt "$((p2_start + 1048576))" ] || return 1
+    newsize=$(( p3_start - p2_start ))
+    p3_size=$(( size - p3_start ))
+    _usb_mbr_set_size "$dst" 2 "$newsize" || return 1
+    _usb_mbr_set_entry "$dst" 3 "$p3_start" "$p3_size" 0c || return 1
+    usb_persist_create "$dst" "$p2_start" "$newsize" || return 1
+    usb_sysb_create "$dst" "$p3_start" "$p3_size" || return 1
+  else
+    newsize=$(( ((size - p2_start) / 1048576) * 1048576 ))
+    [ "$newsize" -gt 0 ] || return 1
+    _usb_mbr_set_size "$dst" 2 "$newsize" || return 1
+    usb_persist_create "$dst" "$p2_start" "$newsize" || return 1
+  fi
   sync
+  return 0
+}
+
+# usb_sysb_create DEV INIZIO DIMENSIONE: FAT32 NIGHTOS-B alla fine del disco.
+usb_sysb_create() {
+  local dev="$1" start="$2" size="$3" part n
+  command -v mkfs.vfat >/dev/null 2>&1 || return 1
+  n=$(basename "$dev")
+  case "$n" in *[0-9]) part="${dev}p3" ;; *) part="${dev}3" ;; esac
+  partprobe "$dev" >/dev/null 2>&1 || blockdev --rereadpt "$dev" >/dev/null 2>&1 || true
+  # senza il nodo della partizione non si formatta: meglio fermarsi che
+  # scrivere un filesystem nella posizione sbagliata
+  [ -b "$part" ] || return 1
+  mkfs.vfat -F 32 -n NIGHTOS-B "$part" >/dev/null 2>&1 || return 1
   return 0
 }
 
 # usb_verify_structure iso|image DEV: controlla le strutture di avvio scritte.
 usb_verify_structure() {
-  local art="$1" dev="$2" row start label1 label2 type2
+  local art="$1" dev="$2" row start label1 label2 label3 type2
   case "$art" in
     iso)
       dd if="$dev" bs=1 skip=32769 count=5 status=none 2>/dev/null | grep -q 'CD001'
@@ -220,6 +264,11 @@ usb_verify_structure() {
       type2=$(blkid -p -O "$start" -o value -s TYPE "$dev" 2>/dev/null || true)
       [ "$label2" = "NIGHTOS-PERSIST" ] || return 1
       [ "$type2" = "ext4" ] || return 1
+      row=$(usb_part_table "$dev" | awk '$1 == 3')
+      [ -n "$row" ] || return 1
+      start=$(printf '%s\n' "$row" | awk '{print $2}')
+      label3=$(blkid -p -O "$start" -o value -s LABEL "$dev" 2>/dev/null || true)
+      [ "$label3" = "NIGHTOS-B" ] || return 1
       # files di avvio sulla FAT di sistema
       if command -v mdir >/dev/null 2>&1; then
         row=$(usb_part_table "$dev" | awk '$1 == 1')

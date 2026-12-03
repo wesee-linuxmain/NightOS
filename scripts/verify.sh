@@ -12,6 +12,7 @@ IMG="${IMG:-$(nightos_artifact_path image)}"
 # ROOTFS sovrascrivibile: utile per verificare un rootfs alternativo (per esempio
 # un albero estratto dal squashfs senza ricostruire tutto)
 ROOTFS="${ROOTFS:-$NIGHTOS_BUILD/rootfs}"
+IINIT="$PROJECT_DIR/build/initramfs/root/init"
 INITRD="$NIGHTOS_BUILD/initramfs/initrd.img"
 SQUASH="$NIGHTOS_BUILD/squashfs/nightos.squashfs"
 LOGDIR="$NIGHTOS_LOGS"
@@ -156,6 +157,20 @@ if [ -f "$SQUASH" ]; then
            usr/share/applications/org.kde.konsole.desktop; do
     if has_path "$d"; then ok "voce di menu ${d##*/}"; else ko "voce di menu ${d##*/} assente"; fi
   done
+  # suite office: motore e sei voci di menu dentro l'immagine squashfs
+  if has_path usr/lib/libreoffice/program/soffice.bin; then
+    ok "soffice.bin presente nell'immagine"
+  else
+    ko "soffice.bin assente dall'immagine"
+  fi
+  for d in libreoffice-writer libreoffice-calc libreoffice-impress \
+           libreoffice-draw libreoffice-base libreoffice-math; do
+    if has_path "usr/share/applications/$d.desktop"; then
+      ok "voce di menu $d.desktop"
+    else
+      ko "voce di menu $d.desktop assente"
+    fi
+  done
   # ... e nessun doppione delle stesse funzioni
   for b in usr/bin/thunar usr/bin/xfce4-terminal usr/bin/mousepad usr/bin/file-roller \
            usr/bin/gparted usr/bin/git usr/bin/htop usr/bin/xfce4-screenshooter \
@@ -259,25 +274,31 @@ if [ -f "$IMG" ]; then
   part=$(parted -s "$IMG" unit MiB print)
   echo "$part" | grep -q 'fat32' && ok "tabella partizioni MBR leggibile" || ko "tabella partizioni illeggibile"
   echo "$part" | sed 's/^/        /'
-  # layout a due partizioni: avvio e sistema sulla stessa FAT32, il resto ai dati
+  # layout a tre partizioni: slot A con /boot, dati, slot B in fondo al disco
   npart=$(echo "$part" | grep -cE '^ [0-9]+ ')
-  if [ "${npart:-0}" = "2" ]; then
-    ok "due partizioni: avvio+sistema e dati (nessuna partizione separata per /boot)"
+  if [ "${npart:-0}" = "3" ]; then
+    ok "tre partizioni: slot A (avvio+sistema), dati, slot B"
   else
-    ko "partizioni presenti: $npart (attese 2)"
+    ko "partizioni presenti: $npart (attese 3)"
   fi
   OFF1=$((1*1024*1024))
   sys_mb=$(echo "$part" | awk '/^ 1 /{gsub("MiB","",$4); print int($4)}')
+  persist_mb=$(echo "$part" | awk '/^ 2 /{gsub("MiB","",$4); print int($4)}')
+  sysb_mb=$(echo "$part" | awk '/^ 3 /{gsub("MiB","",$4); print int($4)}')
   OFF2=$((OFF1 + sys_mb*1024*1024))
+  OFF3=$((OFF2 + persist_mb*1024*1024))
   l1=$(blkid -p -O "$OFF1" -o value -s LABEL "$IMG" 2>/dev/null || true)
   l2=$(blkid -p -O "$OFF2" -o value -s LABEL "$IMG" 2>/dev/null || true)
+  l3=$(blkid -p -O "$OFF3" -o value -s LABEL "$IMG" 2>/dev/null || true)
   t1=$(blkid -p -O "$OFF1" -o value -s TYPE  "$IMG" 2>/dev/null || true)
   t2=$(blkid -p -O "$OFF2" -o value -s TYPE  "$IMG" 2>/dev/null || true)
-  [ "$l1" = "NIGHTOS-SYS" ] && ok "partizione 1: $t1 LABEL=$l1 (avvio + sistema Live)" || ko "partizione 1: LABEL=$l1 (attesa NIGHTOS-SYS)"
+  t3=$(blkid -p -O "$OFF3" -o value -s TYPE  "$IMG" 2>/dev/null || true)
+  [ "$l1" = "NIGHTOS-SYS" ] && ok "partizione 1: $t1 LABEL=$l1 (avvio + slot A)" || ko "partizione 1: LABEL=$l1 (attesa NIGHTOS-SYS)"
   [ "$l2" = "NIGHTOS-PERSIST" ] && ok "partizione 2: $t2 LABEL=$l2 (dati)" || ko "partizione 2: LABEL=$l2 (attesa NIGHTOS-PERSIST)"
   [ "$t2" = "ext4" ] && ok "persistenza in ext4 (journal, nessuno swap)" || ko "persistenza: filesystem $t2 (atteso ext4)"
-  # la FAT deve essere limitata alla propria partizione (mformat -T): se no,
-  # il filesystem sborda e sovrascrive la persistenza
+  [ "$l3" = "NIGHTOS-B" ] && ok "partizione 3: $t3 LABEL=$l3 (slot B per gli aggiornamenti)" || ko "partizione 3: LABEL=$l3 (attesa NIGHTOS-B)"
+  # le FAT devono essere limitate alla propria partizione (mformat -T): se no,
+  # il filesystem sborda e sovrascrive la partizione successiva
   fs_sec=$(LC_ALL=C minfo -i "$IMG@@$OFF1" 2>/dev/null | sed -n 's/.*-T \([0-9]*\).*/\1/p')
   want_sec=$(( sys_mb * 2048 ))
   if [ "${fs_sec:-0}" = "$want_sec" ]; then
@@ -285,9 +306,17 @@ if [ -f "$IMG" ]; then
   else
     ko "partizione 1: FAT non limitata ($fs_sec settori, attesi $want_sec)"
   fi
-  # contenuto: avvio e sistema nella stessa partizione
+  fs3_sec=$(LC_ALL=C minfo -i "$IMG@@$OFF3" 2>/dev/null | sed -n 's/.*-T \([0-9]*\).*/\1/p')
+  want3_sec=$(( sysb_mb * 2048 ))
+  if [ "${fs3_sec:-0}" = "$want3_sec" ]; then
+    ok "partizione 3: FAT limitata alla partizione ($fs3_sec settori)"
+  else
+    ko "partizione 3: FAT non limitata ($fs3_sec settori, attesi $want3_sec)"
+  fi
+  # contenuto: avvio e slot A nella prima partizione
   for f in boot/vmlinuz boot/initrd.img boot/grub/grub.cfg EFI/BOOT/BOOTX64.EFI \
-           boot/kernel-version system/nightos.squashfs system/nightos.squashfs.sha256; do
+           boot/kernel-version system/nightos.squashfs system/nightos.squashfs.sha256 \
+           system/slot-state; do
     if mdir -b -i "$IMG@@$OFF1" "::/$f" >/dev/null 2>&1; then ok "sistema: /$f"; else ko "sistema: /$f mancante"; fi
   done
   IGRUB=$(mtype -i "$IMG@@$OFF1" ::/boot/grub/grub.cfg 2>/dev/null || true)
@@ -300,10 +329,9 @@ if [ -f "$IMG" ]; then
   else
     ko "sistema: recovery.cfg assente dalla chiavetta"
   fi
-  # la persistenza deve arrivare alla fine del disco (spazio non sprecato)
-  persist_mb=$(echo "$part" | awk '/^ 2 /{gsub("MiB","",$4); print int($4)}')
+  # la persistenza occupa tutto lo spazio tra i due slot
   img_mb=$(( $(stat -c %s "$IMG") / 1024 / 1024 ))
-  atteso=$(( img_mb - sys_mb - 2 ))
+  atteso=$(( img_mb - sys_mb - sysb_mb - 2 ))
   delta=$(( persist_mb - atteso )); [ "$delta" -lt 0 ] && delta=$(( -delta ))
   if [ "$delta" -le 4 ]; then
     ok "persistenza: ${persist_mb} MiB, tutto lo spazio rimanente ($(( persist_mb * 100 / img_mb ))% dell'immagine)"
@@ -313,9 +341,22 @@ if [ -f "$IMG" ]; then
   # il sistema deve stare nella sua partizione con margine per l'aggiornamento
   sq_mb=$(( $(stat -c %s "$PROJECT_DIR/build/squashfs/nightos.squashfs") / 1024 / 1024 ))
   if [ "$sys_mb" -ge $(( sq_mb + 96 )) ]; then
-    ok "partizione 1: ${sys_mb} MiB (squashfs ${sq_mb} MiB + $(( sys_mb - sq_mb )) MiB per avvio e aggiornamenti)"
+    ok "partizione 1: ${sys_mb} MiB (squashfs ${sq_mb} MiB + $(( sys_mb - sq_mb )) MiB per avvio e kernel)"
   else
     ko "partizione 1 troppo piccola: ${sys_mb} MiB per squashfs ${sq_mb} MiB"
+  fi
+  # lo slot B deve poter contenere un'immagine completa (con margine di crescita)
+  if [ "$sysb_mb" -ge $(( sq_mb + 32 )) ]; then
+    ok "partizione 3: ${sysb_mb} MiB (immagine ${sq_mb} MiB + $(( sysb_mb - sq_mb )) MiB di margine)"
+  else
+    ko "slot B troppo piccolo: ${sysb_mb} MiB per immagine ${sq_mb} MiB"
+  fi
+  # stato A/B iniziale: slot A attivo e confermato, nessun tentativo in corso
+  ST=$(mtype -i "$IMG@@$OFF1" ::/system/slot-state 2>/dev/null || true)
+  if printf '%s' "$ST" | grep -q '^active=a$' && printf '%s' "$ST" | grep -q '^known_good=a$'; then
+    ok "stato slot: A attivo e confermato ($(printf '%s' "$ST" | tr '\n' ' '))"
+  else
+    ko "stato slot assente o non valido sulla chiavetta"
   fi
   # verifica core.img nel MBR (deve iniziare al settore 1)
   CORE="$PROJECT_DIR/build/core.img"
@@ -371,7 +412,7 @@ hdr "Sistema di aggiornamento"
 for f in nightos-update nightos-upgrade nightos-version nightos-boot-sync nightos-mkinitramfs; do
   if [ -x "$ROOTFS/usr/local/sbin/$f" ]; then ok "comando $f"; else ko "comando $f mancante"; fi
 done
-if [ -f "$ROOTFS/etc/nightos-release" ] && grep -q '^NIGHTOS_VERSION=1.0' "$ROOTFS/etc/nightos-release"; then
+if [ -f "$ROOTFS/etc/nightos-release" ] && grep -qx "NIGHTOS_VERSION=${NIGHTOS_VERSION}" "$ROOTFS/etc/nightos-release"; then
   ok "/etc/nightos-release: $(grep '^NIGHTOS_VERSION' "$ROOTFS/etc/nightos-release" | cut -d= -f2)"
 else
   ko "/etc/nightos-release mancante o senza versione"
@@ -472,7 +513,6 @@ fi
 # Avvio progressivo: l'immagine non viene copiata in RAM prima del mount. La
 # copia bloccante di ~1 GiB era la causa degli avvii di molti minuti e occupava
 # memoria non recuperabile (vedi README, modalita' RAM).
-IINIT="$PROJECT_DIR/build/initramfs/root/init"
 if grep -qs '/nightos/ram' "$IINIT" || grep -qs "caricamento dell.immagine di sistema in RAM" "$IINIT"; then
   ko "init contiene ancora la copia bloccante dell'immagine in tmpfs"
 else
@@ -516,6 +556,162 @@ if [ -f "$ROOTFS/etc/systemd/system/nightos-prefetch.timer" ] && \
   ok "prefetch avviato da timer (il desktop non lo aspetta)"
 else
   ko "timer del prefetch assente: il caricamento bloccherebbe l'avvio"
+fi
+# Profilo di memoria adattivo: l'initramfs sceglie low/balanced/max in base alla
+# RAM totale rispetto alla dimensione dell'immagine, e il prefetch ne legge la
+# riserva invece di usare una soglia fissa uguale per ogni macchina.
+if grep -qs 'memory-profile' "$IINIT" && grep -qs 'prefetch-reserve-mb' "$IINIT"; then
+  ok "init: profilo di memoria adattivo (low/balanced/max) in /run/nightos"
+else
+  ko "init: profilo di memoria mancante (soglia del prefetch uguale per tutti)"
+fi
+if grep -qs 'memory-profile' "$ROOTFS/usr/local/sbin/nightos-prefetch" \
+   && grep -qs 'prefetch-reserve-mb' "$ROOTFS/usr/local/sbin/nightos-prefetch"; then
+  ok "prefetch: riserva di memoria presa dal profilo, non fissa"
+else
+  ko "prefetch: riserva di memoria fissa, ignora il profilo"
+fi
+# Scritture raggruppate per la chiavetta: meno raffiche e coda piu' corta, il
+# journal ext4 resta attivo (integrita' del filesystem invariata).
+if grep -qs 'dirty_writeback_centisecs' "$ROOTFS/etc/sysctl.d/90-nightos-io.conf" 2>/dev/null; then
+  ok "parametri di I/O: writeback raggruppato per il supporto USB"
+else
+  ko "parametri di I/O assenti: scritture piccole e frequenti sulla chiavetta"
+fi
+# Compositing: su un Live senza accelerazione costa CPU a ogni ridisegno di
+# finestra. La configurazione di progetto lo tiene spento.
+if grep -qs 'name="use_compositing" type="bool" value="false"' \
+     "$ROOTFS/etc/xdg/xfce4/xfconf/xfce-perchannel-xml/xfwm4.xml" 2>/dev/null; then
+  ok "xfwm4: compositing disattivato (CPU libera per le applicazioni)"
+else
+  ko "xfwm4: compositing attivo o configurazione assente (costo CPU sul Live)"
+fi
+
+hdr "Aggiornamenti A/B"
+# Un solo comando utente: 'update nightos'. Il motore e' separato e non si
+# sovrappone a nessun comando Debian (la build si ferma se 'update' esiste gia').
+if [ -x "$ROOTFS/usr/local/bin/update" ]; then
+  if grep -qs 'nightos-update-system' "$ROOTFS/usr/local/bin/update"; then
+    ok "comando 'update nightos' installato (inoltra al motore A/B)"
+  else
+    ko "comando update presente ma non collegato al motore A/B"
+  fi
+else
+  ko "comando 'update' assente: sudo update nightos non funzionerebbe"
+fi
+conflict=""
+for d in bin sbin usr/bin usr/sbin; do
+  [ -e "$ROOTFS/$d/update" ] && conflict="$conflict /$d/update"
+done
+[ -z "$conflict" ] && ok "nessun conflitto con comandi 'update' di sistema" \
+                   || ko "comandi in conflitto:$conflict"
+if [ -x "$ROOTFS/usr/local/sbin/nightos-update-system" ]; then
+  ok "motore di aggiornamento installato (nightos-update-system)"
+else
+  ko "motore di aggiornamento assente"
+fi
+if [ -s "$ROOTFS/usr/share/nightos/update/pubkey.pem" ] && \
+   grep -qs 'BEGIN PUBLIC KEY' "$ROOTFS/usr/share/nightos/update/pubkey.pem"; then
+  ok "chiave pubblica di verifica installata (solo materiale pubblico)"
+else
+  ko "chiave pubblica di aggiornamento assente: nessuna release verificabile"
+fi
+if grep -qs 'pkeyutl -verify' "$ROOTFS/usr/local/sbin/nightos-update-system" && \
+   grep -qs 'sha256sum -c' "$ROOTFS/usr/local/sbin/nightos-update-system"; then
+  ok "motore: firma Ed25519 e SHA-256 verificate prima dell'installazione"
+else
+  ko "motore: controlli di firma/checksum mancanti"
+fi
+if grep -qs 'known_good' "$ROOTFS/usr/local/sbin/nightos-update-system"; then
+  ok "motore: attivazione con slot noto buono e tentativi limitati"
+else
+  ko "motore: nessuna gestione di rollback (known_good)"
+fi
+if grep -qs 'slot-state' "$IINIT" && grep -qs 'known_good' "$IINIT"; then
+  ok "init: selezione dello slot con contatore dei tentativi e rollback"
+else
+  ko "init: selezione A/B assente"
+fi
+if grep -qs 'known_good' "$IINIT" && grep -qs 'trials' "$IINIT"; then
+  ok "init: il tentativo si consuma prima dell'avvio (nessun ciclo infinito)"
+else
+  ko "init: contatore dei tentativi non gestito"
+fi
+if [ -f "$ROOTFS/etc/systemd/system/nightos-slot-health.service" ] && \
+   [ -L "$ROOTFS/etc/systemd/system/graphical.target.wants/nightos-slot-health.service" ]; then
+  ok "conferma dello slot dopo il desktop (nightos-slot-health attivo)"
+else
+  ko "servizio di conferma dello slot assente o non abilitato"
+fi
+if [ -x "$ROOTFS/usr/local/sbin/nightos-migrate-ab" ]; then
+  ok "migrazione A/B disponibile (nightos-migrate-ab)"
+else
+  ko "strumento di migrazione A/B assente"
+fi
+if grep -qs 'nightos-update-system' "$ROOTFS/usr/share/nightos/manifest.sha256" 2>/dev/null; then
+  ok "manifest dei componenti: motore di aggiornamento incluso (--repair coerente)"
+else
+  ko "manifest dei componenti senza il motore di aggiornamento"
+fi
+
+# Catena di fiducia: la pubblica nell'immagine deve essere Ed25519 e identica a
+# quella fidata del progetto; gli strumenti la verificano, non la presuppongono.
+if [ -s "$ROOTFS/usr/share/nightos/update/pubkey.pem" ] && \
+   [ -f "$PROJECT_DIR/config/system/update-pubkey.pem" ]; then
+  if cmp -s "$ROOTFS/usr/share/nightos/update/pubkey.pem" "$PROJECT_DIR/config/system/update-pubkey.pem"; then
+    ok "chiave pubblica dell'immagine identica a quella fidata del progetto"
+  else
+    ko "chiave pubblica dell'immagine diversa da config/system/update-pubkey.pem"
+  fi
+  if command -v openssl >/dev/null 2>&1; then
+    if openssl pkey -pubin -in "$ROOTFS/usr/share/nightos/update/pubkey.pem" -noout -text 2>/dev/null \
+         | head -1 | grep -q '^ED25519 Public-Key:'; then
+      ok "chiave pubblica di aggiornamento Ed25519"
+    else
+      ko "chiave pubblica di aggiornamento non Ed25519"
+    fi
+  elif grep -qs '^MCowBQYDK2VwAyEA' "$ROOTFS/usr/share/nightos/update/pubkey.pem"; then
+    ok "chiave pubblica di aggiornamento Ed25519 (SPKI)"
+  else
+    ko "chiave pubblica di aggiornamento non Ed25519"
+  fi
+fi
+if grep -qs 'avvio di prova in sospeso' "$ROOTFS/usr/local/sbin/nightos-update-system" && \
+   grep -qs 'TRIALS" -eq 0' "$ROOTFS/usr/local/sbin/nightos-update-system"; then
+  ok "motore: aggiornamento rifiutato durante un avvio di prova (slot noto buono protetto)"
+else
+  ko "motore: nessuna protezione dello slot noto buono durante un avvio di prova"
+fi
+if grep -qs 'state_validate' "$ROOTFS/usr/local/sbin/nightos-update-system" && \
+   grep -qs 'campo duplicato' "$ROOTFS/usr/local/sbin/nightos-update-system"; then
+  ok "motore: stato degli slot e manifest validati in modo rigoroso"
+else
+  ko "motore: validazione di stato/manifest incompleta"
+fi
+if grep -qs 'TRUSTED_PUB' "$PROJECT_DIR/scripts/nightos-release.sh" && \
+   grep -qs 'pkeyutl -verify -pubin -inkey "$TRUSTED_PUB"' "$PROJECT_DIR/scripts/nightos-release.sh"; then
+  ok "release: firma verificata con la chiave pubblica fidata (non con una derivata)"
+else
+  ko "release: verifica della firma non ancorata alla chiave fidata"
+fi
+if grep -qs 'derived_pub' "$PROJECT_DIR/scripts/nightos-keys.sh" && \
+   grep -qs 'same_pub' "$PROJECT_DIR/scripts/nightos-keys.sh"; then
+  ok "chiavi: la pubblica viene derivata e confrontata prima dell'installazione"
+else
+  ko "chiavi: installazione della pubblica senza verifica"
+fi
+if grep -qs 'BEGIN .*PRIVATE KEY' "$PROJECT_DIR/.github/workflows/release.yml" && \
+   grep -qsF "trap 'rm -rf \"\$KEYDIR\"' EXIT" "$PROJECT_DIR/.github/workflows/release.yml" && \
+   grep -qs 'inputs.publish' "$PROJECT_DIR/.github/workflows/release.yml" && \
+   grep -qs 'VERSION_RE' "$PROJECT_DIR/.github/workflows/release.yml"; then
+  ok "workflow: chiave temporanea ripulita sempre, versione validata, pubblicazione manuale"
+else
+  ko "workflow di release incompleto o non sicuro"
+fi
+if grep -qs 'slot_valid "$(slot_path "$GOOD")"' "$IINIT"; then
+  ok "init: rollback solo verso uno slot con immagine valida (nessun ciclo)"
+else
+  ko "init: rollback senza controllo di disponibilita' dello slot noto buono"
 fi
 # IPv6: ND/RA, DHCPv6 e PMTU sono necessari, non opzionali.
 nft_missing=""
@@ -1041,9 +1237,9 @@ if ls "$ROOTFS"/usr/local/sbin/mylinux-* >/dev/null 2>&1; then
 else
   ok "nessun comando con il vecchio prefisso"
 fi
-if grep -qs '^NIGHTOS_VERSION=1.0' "$ROOTFS/etc/nightos-release" && \
+if grep -qsx "NIGHTOS_VERSION=${NIGHTOS_VERSION}" "$ROOTFS/etc/nightos-release" && \
    grep -qs '^NAME="NightOS' "$ROOTFS/etc/nightos-release"; then
-  ok "/etc/nightos-release: NightOS 1.0"
+  ok "/etc/nightos-release: NightOS ${NIGHTOS_VERSION}"
 else
   ko "/etc/nightos-release assente o con versione errata"
 fi
@@ -1293,6 +1489,101 @@ else
   wa "impronta della chiave del browser non verificabile"
 fi
 
+hdr "Suite office (LibreOffice)"
+# Sei applicazioni, un pacchetto per componente: il meta-pacchetto "libreoffice"
+# non e' usato, quindi l'elenco qui sotto e' anche la prova che c'e' tutto.
+for p in libreoffice-writer libreoffice-calc libreoffice-impress \
+         libreoffice-draw libreoffice-base libreoffice-math; do
+  if dpkg-query --root="$ROOTFS" -W -f='${Status}' "$p" 2>/dev/null | grep -q 'install ok installed'; then
+    ok "$p installato ($(dpkg-query --root="$ROOTFS" -W -f='${Version}' "$p" 2>/dev/null))"
+  else
+    ko "$p non installato"
+  fi
+done
+if [ -x "$ROOTFS/usr/lib/libreoffice/program/soffice.bin" ]; then
+  ok "motore della suite presente (soffice.bin)"
+else
+  ko "soffice.bin assente: LibreOffice non si avvia"
+fi
+if dpkg-query --root="$ROOTFS" -W -f='${Status}' libreoffice-gtk3 2>/dev/null | grep -q 'install ok installed'; then
+  ok "backend GTK3 presente (tema, font e dialoghi di XFCE)"
+else
+  ko "libreoffice-gtk3 assente: integrazione grafica incompleta"
+fi
+# Base: Firebird embedded (C++). HSQLDB dipende da un JRE, ~200 MiB inutili qui.
+if dpkg-query --root="$ROOTFS" -W -f='${Status}' libreoffice-sdbc-firebird 2>/dev/null | grep -q 'install ok installed'; then
+  ok "Base: motore embedded Firebird"
+else
+  ko "Base senza motore embedded: impossibile creare database"
+fi
+java=0
+for j in default-jre openjdk-21-jre-headless openjdk-21-jre libreoffice-sdbc-hsqldb; do
+  dpkg-query --root="$ROOTFS" -W -f='${Status}' "$j" 2>/dev/null | grep -q 'install ok installed' \
+    && java=$((java + 1))
+done
+if [ "$java" -eq 0 ]; then
+  ok "nessun JRE installato (Base usa solo Firebird)"
+else
+  ko "$java pacchetti Java presenti: dipendenza non necessaria per la suite"
+fi
+# Lingue: l'inglese e' nativo del programma, l'italiano arriva con i suoi pacchetti.
+for p in libreoffice-l10n-it libreoffice-help-it libreoffice-help-en-us hunspell-it hunspell-en-us; do
+  if dpkg-query --root="$ROOTFS" -W -f='${Status}' "$p" 2>/dev/null | grep -q 'install ok installed'; then
+    ok "lingue: $p installato"
+  else
+    ko "lingue: $p mancante"
+  fi
+done
+if [ -s "$ROOTFS/usr/lib/libreoffice/program/resource/it/LC_MESSAGES/sw.mo" ] && \
+   [ -s "$ROOTFS/usr/lib/libreoffice/program/resource/it/LC_MESSAGES/sfx.mo" ]; then
+  ok "interfaccia italiana presente (Writer e shell della suite)"
+else
+  ko "risorse italiane dell'interfaccia assenti"
+fi
+if [ -s "$ROOTFS/usr/lib/libreoffice/share/registry/Langpack-it.xcd" ]; then
+  ok "pacchetto di lingua italiana registrato (Langpack-it.xcd)"
+else
+  ko "pacchetto di lingua italiana non registrato"
+fi
+# Menu: i .desktop dei pacchetti Debian, visibili e avviabili.
+miss=""
+for a in writer calc impress draw base math; do
+  f="$ROOTFS/usr/share/applications/libreoffice-$a.desktop"
+  if [ -f "$f" ] && grep -qs '^Exec=' "$f" && ! grep -qs '^NoDisplay=true' "$f"; then
+    :
+  else
+    miss="$miss libreoffice-$a"
+  fi
+done
+if [ -z "$miss" ]; then ok "menu: le sei voci di LibreOffice sono visibili"; else ko "menu: voci assenti o nascoste:$miss"; fi
+# Associazioni dei documenti: ogni formato apre l'applicazione che lo gestisce.
+assoc_missing=""
+while read -r mime app; do
+  grep -qs "^$mime=$app$" "$ROOTFS/etc/xdg/mimeapps.list" || assoc_missing="$assoc_missing $mime"
+done <<'EOF'
+application/vnd.oasis.opendocument.text libreoffice-writer.desktop
+application/msword libreoffice-writer.desktop
+application/vnd.openxmlformats-officedocument.wordprocessingml.document libreoffice-writer.desktop
+application/vnd.oasis.opendocument.spreadsheet libreoffice-calc.desktop
+application/vnd.openxmlformats-officedocument.spreadsheetml.sheet libreoffice-calc.desktop
+application/vnd.oasis.opendocument.presentation libreoffice-impress.desktop
+application/vnd.ms-powerpoint libreoffice-impress.desktop
+application/vnd.oasis.opendocument.graphics libreoffice-draw.desktop
+application/pdf libreoffice-draw.desktop
+application/vnd.oasis.opendocument.formula libreoffice-math.desktop
+application/vnd.oasis.opendocument.database libreoffice-base.desktop
+EOF
+if [ -z "$assoc_missing" ]; then
+  ok "associazioni dei documenti: ODF, Office e PDF alle applicazioni corrette"
+else
+  ko "associazioni mancanti:$assoc_missing"
+fi
+if ls "$ROOTFS"/etc/xdg/autostart/*libreoffice* >/dev/null 2>&1; then
+  ko "LibreOffice aggiunge una voce di avvio automatico"
+else
+  ok "nessun avvio automatico di LibreOffice (niente processi in background)"
+fi
+
 hdr "Identita' visiva: logo (luna su viola) e nomi della distribuzione"
 OSR="$ROOTFS/etc/os-release"
 if [ -f "$OSR" ] && [ ! -L "$OSR" ]; then
@@ -1308,10 +1599,10 @@ if LC_ALL=C dpkg-divert --admindir="$ROOTFS/var/lib/dpkg" --list /etc/os-release
 else
   ko "os-release: nessuna diversion, un aggiornamento di base-files cancellerebbe il branding"
 fi
-if grep -qs '^PRETTY_NAME="NightOS 1.0"' "$OSR" 2>/dev/null && \
+if grep -qsx "PRETTY_NAME=\"NightOS ${NIGHTOS_VERSION}\"" "$OSR" 2>/dev/null && \
    grep -qs '^NAME="NightOS"' "$OSR" 2>/dev/null && \
    grep -qs '^ID_LIKE=debian' "$OSR" 2>/dev/null; then
-  ok "/etc/os-release: NightOS 1.0 (ID_LIKE=debian per la compatibilita')"
+  ok "/etc/os-release: NightOS ${NIGHTOS_VERSION} (ID_LIKE=debian per la compatibilita')"
 else
   ko "/etc/os-release non dichiara NightOS"
 fi

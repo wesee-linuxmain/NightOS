@@ -1,0 +1,70 @@
+#!/bin/bash
+# nightos-slot-health - conferma lo slot appena avviato.
+#
+# Eseguito una sola volta per avvio (nightos-slot-health.service, dopo lightdm).
+# Se il sistema e' davvero utilizzabile, lo slot diventa il "known_good" e il
+# contatore dei tentativi viene azzerato: senza questa conferma l'initramfs,
+# dopo tre avvii, torna da solo allo slot precedente.
+#
+# Se un controllo fallisce il comando esce senza scrivere nulla: il sistema
+# resta in prova e il prossimo avvio consuma un tentativo.
+set -u
+
+STATE_WRITE_FAIL=0
+note() { printf '%s\n' "$*" | logger -t nightos-slot 2>/dev/null || true; }
+
+SLOT=$(cat /run/nightos/slot 2>/dev/null || true)
+case "${SLOT:-}" in a|b) : ;; *) exit 0 ;; esac
+
+# Sulle ISO e sui supporti in sola lettura non c'e' stato da confermare.
+MEDIUM=/run/nightos/medium
+mountpoint -q "$MEDIUM" 2>/dev/null || exit 0
+case ",$(findmnt -no OPTIONS "$MEDIUM" 2>/dev/null)," in
+    *,ro,*) exit 0 ;;
+esac
+STATE="$MEDIUM/system/slot-state"
+[ -r "$STATE" ] || exit 0
+
+ACTIVE=$(sed -n 's/^active=//p' "$STATE" 2>/dev/null | head -1)
+[ "$ACTIVE" = "$SLOT" ] || exit 0
+
+# --- controlli di salute: il sistema deve essere quello che l'utente usa ---
+fail() { note "slot $SLOT non confermato: $*"; exit 1; }
+[ -r /etc/nightos-release ] || fail "/etc/nightos-release illeggibile"
+[ -x /bin/sh ] || fail "shell di sistema assente"
+[ -d /usr/share/nightos ] || fail "componenti NightOS assenti"
+# Il desktop deve essere partito: uno slot che arriva al login ma non apre la
+# sessione non e' un aggiornamento riuscito.
+# lightdm deve essere vivo e non in errore: is-active sarebbe ambiguo durante
+# l'avvio della sessione, il processo del display manager no.
+if [ -d /usr/share/xsessions ]; then
+    systemctl is-failed --quiet lightdm 2>/dev/null && fail "lightdm in errore"
+    pgrep -x lightdm >/dev/null 2>&1 || fail "lightdm non in esecuzione"
+fi
+# Lo slot avviato deve essere quello che l'initramfs ha montato come radice.
+if findmnt -no OPTIONS / 2>/dev/null | grep -q 'lowerdir='; then
+    LOWER=$(findmnt -no OPTIONS / | tr ',' '\n' | sed -n 's/^lowerdir=//p')
+    case "$LOWER" in
+        /run/nightos/squashfs*) : ;;
+        *) fail "radice non montata dallo slot atteso ($LOWER)" ;;
+    esac
+fi
+
+# --- conferma: known_good = slot avviato, tentativi azzerati ---
+VERSION=$(sed -n 's/^version=//p' "$STATE" 2>/dev/null | head -1)
+TMP="$MEDIUM/system/slot-state.new"
+{
+    printf 'version=%s\n' "${VERSION:-1}"
+    printf 'active=%s\n' "$SLOT"
+    printf 'known_good=%s\n' "$SLOT"
+    printf 'trials=0\n'
+} > "$TMP" 2>/dev/null || STATE_WRITE_FAIL=1
+if [ "$STATE_WRITE_FAIL" -eq 0 ]; then
+    sync
+    mv -f "$TMP" "$STATE" 2>/dev/null || STATE_WRITE_FAIL=1
+    sync
+fi
+[ "$STATE_WRITE_FAIL" -eq 0 ] || fail "stato dello slot non scrivibile"
+
+note "slot $SLOT confermato (known_good=$SLOT)"
+exit 0

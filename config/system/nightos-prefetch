@@ -20,7 +20,11 @@ IMAGE=/run/nightos/medium/system/nightos.squashfs
 LIST=/usr/share/nightos/prefetch.list
 STATE=/run/nightos/prefetch-state
 CHUNK_MB=64                                # letti 64 MiB per volta, poi controllo
-MIN_AVAIL_MB="${NIGHTOS_PREFETCH_MIN_MB:-512}"
+# Riserva di memoria e profilo: li decide l'initramfs in base alla RAM totale
+# rispetto alla dimensione dell'immagine (max/balanced/low/usb). La variabile
+# d'ambiente resta la via per forzare un valore diverso in una singola esecuzione.
+PROFILE=$(cat /run/nightos/memory-profile 2>/dev/null || echo balanced)
+MIN_AVAIL_MB="${NIGHTOS_PREFETCH_MIN_MB:-$(cat /run/nightos/prefetch-reserve-mb 2>/dev/null || echo 512)}"
 
 MODE=auto
 case "${1:-}" in
@@ -76,9 +80,11 @@ full() {
 
 hot
 
-if [ "$MODE" = "auto" ] && [ "$(cat /run/nightos/boot-mode 2>/dev/null)" = "ram" ]; then
+if [ "$MODE" = "auto" ] && [ "$(cat /run/nightos/boot-mode 2>/dev/null)" = "ram" ] \
+   && [ "$PROFILE" != "low" ]; then
     if full; then echo "done" > "$STATE"; else echo "partial" > "$STATE"; fi
 else
+    [ "$PROFILE" = "low" ] && echo "profilo low: solo componenti caldi (RAM insufficiente per la cache completa)"
     echo "hot" > "$STATE"
 fi
 exit 0

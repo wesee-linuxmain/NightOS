@@ -5,6 +5,7 @@
 set -Eeuo pipefail
 
 CONFIG="${1:-/tmp/nightos-config}"
+NIGHTOS_VERSION="${NIGHTOS_VERSION:-1.0}"
 export DEBIAN_FRONTEND=noninteractive
 export LC_ALL=C
 log() { printf '\033[1;36m[configure]\033[0m %s\n' "$*"; }
@@ -227,6 +228,44 @@ for f in $COMPONENTS; do
   if [ -f "$CONFIG/$f" ]; then install -m 0755 "$CONFIG/$f" "/usr/local/sbin/$f"; fi
 done
 
+log "comando 'update nightos'"
+# In questa immagine non esiste un comando 'update': la build lo verifica in
+# tutte le directory del PATH e si ferma invece di sovrascrivere un binario
+# Debian o di creare due comandi con lo stesso nome.
+for d in /bin /sbin /usr/bin /usr/sbin; do
+  if [ -e "$d/update" ]; then
+    echo "ERRORE: $d/update esiste gia' (conflitto con il comando di aggiornamento)" >&2
+    exit 1
+  fi
+done
+install -d -m 0755 /usr/local/bin /usr/share/nightos/update
+install -m 0755 "$CONFIG/update" /usr/local/bin/update
+# Solo materiale PUBBLICO di verifica: la chiave privata di firma non entra
+# nell'immagine ne' nel repository.
+if [ -f "$CONFIG/update-pubkey.pem" ]; then
+  install -m 0644 "$CONFIG/update-pubkey.pem" /usr/share/nightos/update/pubkey.pem
+else
+  echo "ERRORE: chiave pubblica di aggiornamento assente ($CONFIG/update-pubkey.pem)" >&2
+  exit 1
+fi
+
+log "servizio di conferma dello slot (A/B)"
+cat > /etc/systemd/system/nightos-slot-health.service <<'EOF'
+[Unit]
+Description=NightOS slot health check (conferma dell'aggiornamento A/B)
+# Dopo il desktop: uno slot che arriva al login ma non apre la sessione non e'
+# un aggiornamento riuscito. Senza conferma l'initramfs torna indietro da solo.
+After=lightdm.service
+ConditionPathExists=/run/nightos/slot
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/nightos-slot-health
+
+[Install]
+WantedBy=graphical.target
+EOF
+
 log "guardie di avvio applicazioni (/usr/local/bin)"
 # Precedono i binari Debian nel PATH: nessun file del pacchetto viene sostituito.
 #  - xfce4-session-logout: una sola richiesta di uscita/spegnimento alla volta
@@ -387,10 +426,10 @@ KVER_BUILD=$(ls /lib/modules 2>/dev/null | sort -V | tail -1)
 cat > /etc/nightos-release <<EOF
 # sintassi compatibile con os-release(5)
 NAME="NightOS"
-PRETTY_NAME="NightOS 1.0"
+PRETTY_NAME="NightOS ${NIGHTOS_VERSION}"
 ID=nightos
-VERSION_ID="1.0"
-NIGHTOS_VERSION=1.0
+VERSION_ID="${NIGHTOS_VERSION}"
+NIGHTOS_VERSION=${NIGHTOS_VERSION}
 NIGHTOS_BASE="Debian 13 trixie"
 NIGHTOS_BUILD=$KVER_BUILD
 NIGHTOS_BUILD_DATE=$(date -Is)
@@ -411,11 +450,11 @@ if ! dpkg-divert --list /etc/os-release 2>/dev/null | grep -q .; then
   dpkg-divert --local --rename --add /etc/os-release >/dev/null
 fi
 rm -f /etc/os-release
-cat > /etc/os-release <<'EOF'
-PRETTY_NAME="NightOS 1.0"
+cat > /etc/os-release <<EOF
+PRETTY_NAME="NightOS ${NIGHTOS_VERSION}"
 NAME="NightOS"
-VERSION_ID="1.0"
-VERSION="1.0 (trixie)"
+VERSION_ID="${NIGHTOS_VERSION}"
+VERSION="${NIGHTOS_VERSION} (trixie)"
 VERSION_CODENAME=trixie
 ID=nightos
 ID_LIKE=debian
@@ -462,6 +501,25 @@ OnUnitActiveSec=1min
 WantedBy=timers.target
 EOF
 
+log "parametri del kernel per il supporto USB"
+# Scritture: il kernel scarica le pagine sporche ogni 5 s e ne tiene in attesa
+# fino al 20% della RAM: su una chiavetta sono raffiche piccole e frequenti che
+# tengono occupata la coda per secondi. Con writeback piu' rado (15 s), pagine
+# scadute a 30 s e un tetto di 256 MiB la coda resta corta e le applicazioni
+# non aspettano la fine di un burst. Il journal ext4 resta attivo: un'interruzione
+# di corrente puo' perdere gli ultimi secondi di dati, mai la coerenza del
+# filesystem.
+# Letture: vfs_cache_pressure piu' basso tiene piu' a lungo dentry e inode, che
+# sul supporto Live costano un accesso USB ciascuno.
+install -d -m 0755 /etc/sysctl.d
+cat > /etc/sysctl.d/90-nightos-io.conf <<'EOF'
+vm.vfs_cache_pressure = 50
+vm.dirty_writeback_centisecs = 1500
+vm.dirty_expire_centisecs = 3000
+vm.dirty_background_bytes = 67108864
+vm.dirty_bytes = 268435456
+EOF
+
 log "prefetch progressivo (caricamento intelligente in background)"
 # Il sistema non viene copiato in RAM: questo servizio porta in page cache i
 # componenti dell'uso ordinario e, in RAM Mode, l'immagine completa. Nasce da un
@@ -492,7 +550,7 @@ cat > /etc/systemd/system/nightos-prefetch.timer <<'EOF'
 Description=NightOS progressive loading (boot)
 
 [Timer]
-OnBootSec=15s
+OnBootSec=10s
 Unit=nightos-prefetch.service
 
 [Install]
@@ -530,6 +588,7 @@ cat > /etc/motd <<'EOF'
   sudo nightos-upgrade            alias of nightos-update
   nightos-update --check          show what would be updated
   sudo nightos-update --rollback  return to the previous kernel/image
+  sudo update nightos             install the latest NightOS release (A/B)
   nightos-version                 version and update status
   sudo nightos-backup / nightos-restore   back up and restore your data
 
@@ -557,6 +616,51 @@ if ! dpkg-query -W -f='${Status}' light-locker 2>/dev/null | grep -q 'install ok
   apt-get install -y --no-install-recommends light-locker \
     || { echo "ERRORE: installazione di light-locker non riuscita" >&2; exit 1; }
 fi
+
+log "strumenti per aggiornamenti A/B e migrazione (curl, fdisk, dosfstools)"
+# curl: download HTTPS con ripresa (Range) per il motore di aggiornamento;
+# fdisk/dosfstools: sfdisk e mkfs.vfat usati dalla migrazione A/B. Sono gli
+# unici strumenti aggiunti: niente jq, niente python per la rete.
+UPDATE_TOOLS="curl fdisk dosfstools"
+update_tools_missing=""
+for p in $UPDATE_TOOLS; do
+  dpkg-query -W -f='${Status}' "$p" 2>/dev/null | grep -q 'install ok installed' \
+    || update_tools_missing="$update_tools_missing $p"
+done
+if [ -n "$update_tools_missing" ]; then
+  log "  da installare:$update_tools_missing"
+  apt-get update -qq || { echo "ERRORE: indici APT non aggiornabili (servono:$update_tools_missing)" >&2; exit 1; }
+  apt-get install -y --no-install-recommends $UPDATE_TOOLS \
+    || { echo "ERRORE: installazione di$update_tools_missing non riuscita" >&2; exit 1; }
+fi
+
+log "suite office: LibreOffice (Writer, Calc, Impress, Draw, Base, Math)"
+# Serve l'installazione esplicita: un rootfs gia' creato non rilegge
+# config/system/packages.list. L'elenco e' lo stesso del file, ridotto ai soli
+# pacchetti della suite: le sei applicazioni, il backend GTK3 (dialoghi e tema di
+# XFCE), il motore embedded di Base e le due lingue del sistema (l'inglese e'
+# nativo, l'italiano porta interfaccia, guida e correttore ortografico).
+# Nessun JRE: Base usa Firebird (C++), non HSQLDB che trascinerebbe openjdk.
+OFFICE_PKGS="libreoffice-writer libreoffice-calc libreoffice-impress libreoffice-draw
+libreoffice-base libreoffice-math libreoffice-gtk3 libreoffice-sdbc-firebird
+libreoffice-l10n-it libreoffice-help-it libreoffice-help-en-us
+hunspell-it hunspell-en-us hyphen-it hyphen-en-us"
+office_missing=""
+for p in $OFFICE_PKGS; do
+  dpkg-query -W -f='${Status}' "$p" 2>/dev/null | grep -q 'install ok installed' \
+    || office_missing="$office_missing $p"
+done
+if [ -n "$office_missing" ]; then
+  log "  da installare:$office_missing"
+  apt-get update -qq || { echo "ERRORE: indici APT non aggiornabili (LibreOffice richiede la rete in fase di build)" >&2; exit 1; }
+  # l'elenco e' volutamente senza virgolette: apt vuole i pacchetti separati
+  apt-get install -y --no-install-recommends $OFFICE_PKGS \
+    || { echo "ERRORE: installazione di LibreOffice non riuscita" >&2; exit 1; }
+else
+  log "  gia' installato: $(dpkg-query -W -f='${Version}' libreoffice-writer 2>/dev/null)"
+fi
+# La suite non aggiunge servizi, demoni o voci di avvio automatico: quando le
+# applicazioni sono chiuse non resta nulla in esecuzione (nessun quickstarter).
 
 log "branding XFCE 1.0 (wallpaper, tema, pannello)"
 if [ -d "$CONFIG/xfce" ]; then
@@ -721,7 +825,37 @@ x-scheme-handler/https=librewolf.desktop
 x-scheme-handler/ftp=librewolf.desktop
 text/html=librewolf.desktop
 application/xhtml+xml=librewolf.desktop
+# LibreOffice: ogni formato apre l'applicazione che lo gestisce. I .desktop sono
+# quelli dei pacchetti Debian (nessun launcher duplicato nel progetto).
+application/vnd.oasis.opendocument.text=libreoffice-writer.desktop
+application/vnd.oasis.opendocument.text-template=libreoffice-writer.desktop
+application/msword=libreoffice-writer.desktop
+application/vnd.openxmlformats-officedocument.wordprocessingml.document=libreoffice-writer.desktop
+application/rtf=libreoffice-writer.desktop
+text/rtf=libreoffice-writer.desktop
+application/vnd.oasis.opendocument.spreadsheet=libreoffice-calc.desktop
+application/vnd.oasis.opendocument.spreadsheet-template=libreoffice-calc.desktop
+application/vnd.ms-excel=libreoffice-calc.desktop
+application/vnd.openxmlformats-officedocument.spreadsheetml.sheet=libreoffice-calc.desktop
+text/csv=libreoffice-calc.desktop
+application/vnd.oasis.opendocument.presentation=libreoffice-impress.desktop
+application/vnd.oasis.opendocument.presentation-template=libreoffice-impress.desktop
+application/vnd.ms-powerpoint=libreoffice-impress.desktop
+application/vnd.openxmlformats-officedocument.presentationml.presentation=libreoffice-impress.desktop
+application/vnd.oasis.opendocument.graphics=libreoffice-draw.desktop
+application/vnd.oasis.opendocument.graphics-template=libreoffice-draw.desktop
+# nessun lettore PDF nel sistema minimale: Draw apre i PDF (e li modifica)
+application/pdf=libreoffice-draw.desktop
+application/vnd.oasis.opendocument.formula=libreoffice-math.desktop
+application/vnd.oasis.opendocument.database=libreoffice-base.desktop
 EOF
+# Il menu di XFCE e "apri con" leggono il cache dei .desktop: lo si rigenera qui
+# senza dipendere dall'ordine dei trigger dei pacchetti (entrambe le directory,
+# compresa quella dei launcher del progetto).
+if command -v update-desktop-database >/dev/null 2>&1; then
+  update-desktop-database -q /usr/share/applications >/dev/null 2>&1 || true
+  update-desktop-database -q /usr/local/share/applications >/dev/null 2>&1 || true
+fi
 
 log "lightdm: attesa del dispositivo DRM (evita il crash di X all'avvio)"
 install -d -m 0755 /etc/systemd/system/lightdm.service.d
@@ -742,6 +876,7 @@ systemctl enable NetworkManager.service >/dev/null 2>&1 || true
 systemctl enable nightos-firewall.service >/dev/null 2>&1 || true
 systemctl enable nightos-memory-guard.timer >/dev/null 2>&1 || true
 systemctl enable nightos-prefetch.timer >/dev/null 2>&1 || true
+systemctl enable nightos-slot-health.service >/dev/null 2>&1 || true
 systemctl disable ModemManager.service >/dev/null 2>&1 || true
 systemctl mask systemd-firstboot.service >/dev/null 2>&1 || true
 # NetworkManager avvia il proprio wpa_supplicant via D-Bus: il servizio

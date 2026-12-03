@@ -1,0 +1,215 @@
+#!/bin/bash
+# nightos-migrate-ab - prepara un supporto NightOS 1.0 per gli aggiornamenti A/B.
+#
+#   sudo nightos-migrate-ab --device /dev/sdX --dry-run
+#   sudo nightos-migrate-ab --device /dev/sdX --yes --i-have-a-backup
+#
+# Cosa fa (operazione reversibile solo con backup della tabella):
+#   1. controlla che il dispositivo sia una chiavetta NightOS 1.0 (due partizioni
+#      NIGHTOS-SYS + NIGHTOS-PERSIST, nessuno slot B);
+#   2. riduce NIGHTOS-PERSIST dalla fine (resize2fs offline, dati intatti);
+#   3. crea NIGHTOS-B nella spazio liberato (FAT32, vuota);
+#   4. scrive lo stato degli slot (active=a, known_good=a, trials=0).
+# Lo slot A (NIGHTOS-SYS, kernel, GRUB, squashfs) non viene toccato: se qualcosa
+# va storto il supporto continua ad avviarsi come prima.
+#
+# Non esegue nulla senza --yes e la dichiarazione esplicita di avere un backup.
+set -Eeuo pipefail
+
+for _lib in /usr/local/lib/nightos/common.sh "$(dirname "$0")/lib/nightos-common.sh"; do
+    [ -r "$_lib" ] && . "$_lib" && break
+done
+[ -n "${NIGHTOS_LABEL_SYS:-}" ] || { echo "ERROR: nightos-common.sh library not found" >&2; exit 1; }
+
+DEV=""; DRY=0; ASSUME=0; BACKUP_ACK=0; SYSB_MB=""
+C_B=$'\033[1;36m'; C_G=$'\033[1;32m'; C_Y=$'\033[1;33m'; C_R=$'\033[1;31m'; C_N=$'\033[0m'
+log()  { printf '%s[migrate]%s %s\n' "$C_B" "$C_N" "$*"; }
+ok()   { printf '%s  OK%s %s\n' "$C_G" "$C_N" "$*"; }
+die()  { printf '%s  ERRORE%s %s\n' "$C_R" "$C_N" "$*" >&2; exit 1; }
+
+usage() {
+    cat <<'EOF'
+uso: sudo nightos-migrate-ab --device /dev/sdX [--dry-run]
+     sudo nightos-migrate-ab --device /dev/sdX --yes --i-have-a-backup
+
+  --device /dev/sdX     chiavetta NightOS con il layout 1.0 (due partizioni)
+  --dry-run             mostra il piano senza modificare nulla
+  --yes                 procede senza domande
+  --i-have-a-backup     dichiara di avere un backup dei dati personali
+  --sys-b-size MB       dimensione dello slot B (default: immagine + 96 MiB)
+
+Il supporto deve essere smontato. Se e' il supporto da cui e' avviato il
+sistema, il comando si rifiuta: avviare NightOS da un altro supporto.
+EOF
+}
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --device) DEV="${2:-}"; shift 2 ;;
+        --sys-b-size) SYSB_MB="${2:-}"; shift 2 ;;
+        --dry-run|-n) DRY=1; shift ;;
+        --yes|-y) ASSUME=1; shift ;;
+        --i-have-a-backup) BACKUP_ACK=1; shift ;;
+        --help|-h) usage; exit 0 ;;
+        *) die "opzione sconosciuta: $1 (vedi --help)" ;;
+    esac
+done
+
+[ "$(id -u)" -eq 0 ] || die "servono i privilegi di amministrazione (sudo)"
+[ -n "$DEV" ] || die "specificare --device /dev/sdX (nessun default)"
+[ -b "$DEV" ] || die "$DEV non e' un dispositivo a blocchi"
+DEV=$(readlink -f "$DEV")
+case "$DEV" in /dev/loop*|/dev/dm-*|/dev/md*|/dev/zram*|/dev/ram*) die "$DEV non e' un disco fisico" ;; esac
+[ -e "/sys/class/block/$(basename "$DEV")/partition" ] && die "$DEV e' una partizione: indicare il disco intero"
+
+for t in sfdisk mkfs.vfat e2fsck resize2fs blockdev blkid; do
+    command -v "$t" >/dev/null 2>&1 || die "$t non installato"
+done
+nightos_device_authorized "$DEV" || die "$DEV non e' un supporto USB/rimovibile: migrazione rifiutata"
+
+# --- il supporto non deve essere in uso (tantomeno quello di avvio) ---------
+if findmnt -rn -S "$DEV" >/dev/null 2>&1 || lsblk -no MOUNTPOINT "$DEV" 2>/dev/null | grep -q .; then
+    die "$DEV ha partizioni montate: smontarle (o avviare NightOS da un altro supporto)"
+fi
+for p in "$DEV"*; do
+    [ -b "$p" ] || continue
+    [ -n "$(findmnt -rn -S "$p" 2>/dev/null)" ] && die "$p e' montata: smontarla prima"
+done
+
+# --- layout di partenza ------------------------------------------------------
+DUMP=$(sfdisk -d "$DEV" 2>/dev/null) || die "tabella delle partizioni non leggibile"
+NPART=$(printf '%s\n' "$DUMP" | grep -c '^/dev/')
+[ "$NPART" -eq 2 ] || die "$NPART partizioni: attese esattamente 2 (layout NightOS 1.0)"
+SECT2B=512
+p_sects() { printf '%s\n' "$DUMP" | sed -n "s|^$DEV$1 *:.*start= *\([0-9]*\).*|\1|p" | head -1; }
+p_size()  { printf '%s\n' "$DUMP" | sed -n "s|^$DEV$1 *:.*size= *\([0-9]*\).*|\1|p" | head -1; }
+S1=$(p_sects 1); Z1=$(p_size 1); S2=$(p_sects 2); Z2=$(p_size 2)
+for v in S1 Z1 S2 Z2; do case "${!v:-}" in ''|*[!0-9]*) die "tabella delle partizioni non interpretabile ($v)" ;; esac; done
+DEV_SECT=$(blockdev --getsz "$DEV")
+[ "$((S1 + Z1))" = "$S2" ] || die "le partizioni non sono consecutive: layout non previsto"
+
+L1=$(blkid -p -O $((S1 * SECT2B)) -o value -s LABEL "$DEV" 2>/dev/null || true)
+L2=$(blkid -p -O $((S2 * SECT2B)) -o value -s LABEL "$DEV" 2>/dev/null || true)
+T1=$(blkid -p -O $((S1 * SECT2B)) -o value -s TYPE "$DEV" 2>/dev/null || true)
+T2=$(blkid -p -O $((S2 * SECT2B)) -o value -s TYPE "$DEV" 2>/dev/null || true)
+[ "$L1" = "$NIGHTOS_LABEL_SYS" ] || die "partizione 1: LABEL=${L1:-assente} (atteso $NIGHTOS_LABEL_SYS)"
+[ "$L2" = "$NIGHTOS_LABEL_PERSIST" ] || die "partizione 2: LABEL=${L2:-assente} (atteso $NIGHTOS_LABEL_PERSIST)"
+[ "$T1" = "vfat" ] || die "partizione 1: filesystem ${T1:-?} (atteso vfat)"
+[ "$T2" = "ext4" ] || die "partizione 2: filesystem ${T2:-?} (atteso ext4)"
+
+part_node() {
+    case "$(basename "$DEV")" in
+        *[0-9]) printf '%sp%s' "$DEV" "$1" ;;
+        *)       printf '%s%s' "$DEV" "$1" ;;
+    esac
+}
+P1=$(part_node 1); P2=$(part_node 2); P3=$(part_node 3)
+[ -b "$P1" ] || die "partizione 1 non trovata ($P1)"
+[ -b "$P2" ] || die "partizione 2 non trovata ($P2)"
+
+# --- dimensione dello slot B -------------------------------------------------
+MT=$(mktemp -d /run/nightos-migrate.XXXXXX 2>/dev/null || mktemp -d)
+trap 'umount "$MT" 2>/dev/null || true; rmdir "$MT" 2>/dev/null || true' EXIT
+mount -o ro "$P1" "$MT" || die "partizione 1 non montabile (filesystem da controllare)"
+SQ_BYTES=$(stat -c %s "$MT/system/nightos.squashfs" 2>/dev/null || echo 0)
+umount "$MT"
+[ "$SQ_BYTES" -gt 0 ] || die "system/nightos.squashfs non trovato sulla partizione 1"
+SQ_MB=$(( (SQ_BYTES + 1048575) / 1048576 ))
+[ -n "$SYSB_MB" ] || SYSB_MB=$(( SQ_MB + 96 ))
+[ "$SYSB_MB" -ge "$((SQ_MB + 32))" ] || die "--sys-b-size ${SYSB_MB} MiB troppo piccolo (immagine ${SQ_MB} MiB + margine)"
+
+SYSB_SECT=$(( SYSB_MB * 2048 ))
+P3_START=$(( ((DEV_SECT - SYSB_SECT) / 2048) * 2048 ))
+[ "$P3_START" -gt "$((S2 + Z2 / 2))" ] || die "spazio insufficiente per lo slot B (${SYSB_MB} MiB)"
+NEW_Z2=$(( P3_START - S2 ))
+P3_SIZE=$(( DEV_SECT - P3_START ))
+PERSIST_MB=$(( NEW_Z2 * 512 / 1048576 ))
+[ "$PERSIST_MB" -ge 2048 ] || die "la persistenza resterebbe di ${PERSIST_MB} MiB: troppo piccola, migrazione annullata"
+
+log "dispositivo: $DEV ($(( DEV_SECT * 512 / 1024 / 1024 )) MiB)"
+log "  partizione 1  ${L1}: invariata, $(( Z1 * 512 / 1024 / 1024 )) MiB"
+log "  partizione 2  ${L2}: $(( Z2 * 512 / 1024 / 1024 )) MiB -> ${PERSIST_MB} MiB"
+log "  partizione 3  NIGHTOS-B: ${SYSB_MB} MiB (nuova, vuota)"
+
+# --- spazio libero nel filesystem persistente --------------------------------
+e2fsck -f -n "$P2" >/dev/null 2>&1 || die "la persistenza non e' pulita: eseguire prima 'e2fsck -f $P2' con il supporto smontato"
+MIN_BLOCKS=$(resize2fs -P "$P2" 2>/dev/null | sed -n 's/^Estimated minimum size of the filesystem: *//p')
+case "${MIN_BLOCKS:-}" in ''|*[!0-9]*) die "dimensione minima della persistenza non determinabile" ;; esac
+NEW_BLOCKS=$(( NEW_Z2 * 512 / 4096 ))
+MARGIN_BLOCKS=$(( 128 * 1024 * 1024 / 4096 ))
+[ "$NEW_BLOCKS" -gt "$((MIN_BLOCKS + MARGIN_BLOCKS))" ] \
+    || die "dati presenti troppo vicini alla fine della persistenza (min ${MIN_BLOCKS} blocchi, nuovo ${NEW_BLOCKS}): migrazione annullata"
+ok "persistenza: ${MIN_BLOCKS} blocchi in uso, ${NEW_BLOCKS} disponibili dopo la riduzione"
+
+if [ "$DRY" -eq 1 ]; then
+    printf '\n  --dry-run: nessuna modifica eseguita. Senza --dry-run verra:\n'
+    printf '    - montata la persistenza e salvato il backup della tabella in ab-migration-backup/\n'
+    printf '    - ridotta la persistenza a %s MiB (resize2fs)\n' "$PERSIST_MB"
+    printf '    - creata la partizione 3 NIGHTOS-B (%s MiB) e formattata FAT32\n' "$SYSB_MB"
+    printf '    - scritto lo stato degli slot (A attivo e confermato)\n'
+    exit 0
+fi
+[ "$ASSUME" -eq 1 ] || die "migrazione non confermata (usare --yes)"
+[ "$BACKUP_ACK" -eq 1 ] || die "dichiarare di avere un backup dei dati (--i-have-a-backup)"
+
+# --- backup della tabella sul filesystem persistente -------------------------
+log "backup di tabella e MBR nella persistenza"
+mount -o rw,noatime "$P2" "$MT" || die "persistenza non montabile in scrittura"
+BK="$MT/ab-migration-backup"
+mkdir -p "$BK"
+printf '%s\n' "$DUMP" > "$BK/partition-table.txt"
+dd if="$DEV" of="$BK/mbr.bin" bs=512 count=1 status=none
+{ echo "date: $(date -Is)"; echo "device: $DEV"; blkid "$P1" "$P2"; } > "$BK/info.txt"
+sync
+umount "$MT" || die "persistenza non smontabile dopo il backup"
+
+# --- riduzione della persistenza e nuovo schema ------------------------------
+log "controllo e riduzione della persistenza"
+e2fsck -f -p "$P2" >/dev/null 2>&1 || die "e2fsck non ha concluso la persistenza: migrazione annullata"
+# dimensione in KiB (suffisso esplicito: nessuna ambiguita' sull'unita')
+resize2fs "$P2" "$(( NEW_Z2 / 2 ))K" >/dev/null 2>&1 || die "resize2fs non riuscito: persistenza invariata"
+e2fsck -f -n "$P2" >/dev/null 2>&1 || die "persistenza incoerente dopo la riduzione: ripristinare la tabella da $BK/partition-table.txt"
+ok "persistenza ridotta a ${PERSIST_MB} MiB, dati intatti"
+
+log "scrittura della nuova tabella (3 partizioni)"
+LABEL_ID=$(printf '%s\n' "$DUMP" | sed -n 's/^label-id: *//p' | head -1)
+{
+    echo "label: dos"
+    [ -n "${LABEL_ID:-}" ] && echo "label-id: $LABEL_ID"
+    echo "unit: sectors"
+    echo "$P1 : start=$S1, size=$Z1, type=c, bootable"
+    echo "$P2 : start=$S2, size=$NEW_Z2, type=83"
+    echo "$P3 : start=$P3_START, size=$P3_SIZE, type=c"
+} | sfdisk --force -q "$DEV" >/dev/null 2>&1 || die "scrittura della tabella non riuscita (tabella invariata)"
+sync
+blockdev --rereadpt "$DEV" 2>/dev/null || true
+sleep 1
+[ -b "$P3" ] || die "la partizione 3 non e' comparsa dopo la scrittura della tabella"
+
+log "creazione dello slot B (FAT32, vuoto)"
+mkfs.vfat -F 32 -n NIGHTOS-B "$P3" >/dev/null 2>&1 || die "mkfs.vfat non riuscito su $P3"
+ok "slot B creato"
+
+# --- stato degli slot sullo slot A ------------------------------------------
+mount -o rw,noatime "$P1" "$MT" || die "partizione 1 non montabile in scrittura"
+mkdir -p "$MT/system"
+printf 'version=1\nactive=a\nknown_good=a\ntrials=0\n' > "$MT/system/slot-state"
+sync
+umount "$MT"
+
+# --- verifica finale ---------------------------------------------------------
+log "verifica finale"
+L3=$(blkid -p -O $((P3_START * 512)) -o value -s LABEL "$DEV" 2>/dev/null || true)
+[ "$L3" = "NIGHTOS-B" ] || die "etichetta dello slot B non leggibile (trovata: ${L3:-nessuna})"
+E2=$(e2fsck -f -n "$P2" >/dev/null 2>&1 && echo ok || echo ko)
+[ "$E2" = ok ] || die "verifica della persistenza non superata"
+mount -o ro "$P1" "$MT" || die "partizione 1 non montabile dopo la migrazione"
+[ -f "$MT/system/nightos.squashfs" ] || die "immagine di sistema non piu' presente dopo la migrazione"
+grep -q '^active=a$' "$MT/system/slot-state" || die "stato degli slot non scritto correttamente"
+umount "$MT"
+nightos_device_authorized "$DEV" || die "dispositivo non piu' autorizzato"
+ok "supporto migrato: slot A attivo, slot B pronto"
+printf '\n  Riavviare dal supporto per usare gli aggiornamenti:\n    sudo update nightos\n'
+printf '  Backup della tabella precedente: ab-migration-backup/ sulla persistenza (partition-table.txt, mbr.bin).\n'
+printf '  Ripristino manuale (solo se necessario): riscrivere partition-table.txt con sfdisk,\n'
+printf '  eliminare la partizione 3 e riportare la persistenza a %s MiB con resize2fs.\n' "$(( Z2 * 512 / 1048576 ))"
