@@ -1,0 +1,145 @@
+#!/bin/bash
+# NightOS - allinea il layout X alla configurazione di sistema.
+#
+# Il server X non legge /etc/default/keyboard: senza un file in
+# /etc/X11/xorg.conf.d resta sul layout compilato (us). Questo script genera
+# 00-keyboard.conf a ogni avvio, prima di LightDM, cosi' anche una persistenza
+# creata da una versione precedente riceve il layout corretto.
+#
+# I layout it e us vengono estesi a it,us / us,it: l'inglese resta disponibile
+# e si commuta con Alt+Shift. Un layout diverso scelto dall'utente viene
+# rispettato; un'opzione grp gia' presente non viene sovrascritta.
+set -eu
+
+# --- console ---------------------------------------------------------------
+# console-setup (setupcon) applica anche alla console lo XKBLAYOUT di
+# /etc/default/keyboard: italiano predefinito, inglese selezionabile.
+# Senza setupcon si ripiega su loadkeys con il primo layout.
+console_layout() {
+    sed -n 's/^XKBLAYOUT="\{0,1\}\([^",]*\).*/\1/p' /etc/default/keyboard 2>/dev/null | head -1
+}
+on_console() {
+    case "$(tty 2>/dev/null)" in /dev/tty[0-9]*) return 0 ;; esac
+    return 1
+}
+apply_console() {
+    local layout=${1:-it} map vt applied=1
+    # setupcon applica font e keymap solo se il comando gira su una VT: da
+    # systemd, SSH o seriale si rifiuta ("We are not on the console") e il
+    # layout resterebbe quello compilato nel kernel (us).
+    if on_console && command -v setupcon >/dev/null 2>&1; then
+        setupcon --force >/dev/null 2>&1 && return 0
+    fi
+    if command -v ckbcomp >/dev/null 2>&1 && command -v loadkeys >/dev/null 2>&1; then
+        map=$(ckbcomp -model "${XKBMODEL:-pc105}" -layout "$layout" \
+              -option "${XKBOPTIONS:-grp:alt_shift_toggle}" 2>/dev/null) || map=""
+        if [ -n "$map" ]; then
+            for vt in /dev/tty1 /dev/tty2 /dev/tty3 /dev/tty4 /dev/tty5 /dev/tty6; do
+                [ -c "$vt" ] || continue
+                printf '%s\n' "$map" | loadkeys -C "$vt" >/dev/null 2>&1 && applied=0
+            done
+            [ "$applied" = 0 ] && return 0
+        fi
+    fi
+    if command -v loadkeys >/dev/null 2>&1; then
+        loadkeys "$layout" >/dev/null 2>&1 || true
+    fi
+}
+set_console_layout() {   # <it|us|...>
+    local layout=$1 other
+    case "$layout" in it|us|fr|de|es) : ;; *) echo "layout non supportato: $layout" >&2; return 1 ;; esac
+    if [ ! -r /etc/default/keyboard ]; then
+        echo "configurazione della tastiera assente (/etc/default/keyboard)" >&2
+        return 1
+    fi
+    if [ "$layout" = us ]; then other=it; else other=us; fi
+    sed -i "s/^XKBLAYOUT=.*/XKBLAYOUT=\"$layout,$other\"/" /etc/default/keyboard
+    apply_console "$layout"
+    return 0
+}
+
+# Scrive il file che il server X legge all'avvio (Xorg e LightDM).
+write_xorg() {   # <layout>
+    local layout=$1 model variant backspace options
+    # shellcheck disable=SC1091
+    [ -r /etc/default/keyboard ] && . /etc/default/keyboard
+    model="${XKBMODEL:-pc105}"
+    variant="${XKBVARIANT:-}"
+    backspace="${BACKSPACE:-guess}"
+    options="${XKBOPTIONS:-grp:alt_shift_toggle}"
+    install -d -m 0755 /etc/X11/xorg.conf.d
+    cat > /etc/X11/xorg.conf.d/00-keyboard.conf <<EOF
+Section "InputClass"
+    Identifier "system-keyboard"
+    MatchIsKeyboard "on"
+    Option "XkbModel" "$model"
+    Option "XkbLayout" "$layout"
+    Option "XkbVariant" "$variant"
+    Option "XkbOptions" "$options"
+EndSection
+EOF
+}
+
+# --console it|us : cambia layout console e X, in modo persistente.
+if [ "${1:-}" = "--console" ]; then
+    layout=${2:-it}
+    case "$layout" in us) other=it ;; *) other=us ;; esac
+    set_console_layout "$layout" || exit 1
+    # Anche il file Xorg va riscritto subito: senza, --console dichiarerebbe
+    # un layout X che il server continua a leggere vecchio fino al riavvio.
+    write_xorg "$layout,$other"
+    # Se il comando gira in una sessione grafica, applica subito al server X.
+    if [ -n "${DISPLAY:-}" ] && command -v setxkbmap >/dev/null 2>&1; then
+        setxkbmap -layout "$layout,$other" \
+            -option "${XKBOPTIONS:-grp:alt_shift_toggle}" 2>/dev/null || true
+    fi
+    echo "layout console e X: $layout (commutazione con Alt+Shift)"
+    exit 0
+fi
+
+[ -r /etc/default/keyboard ] || exit 0
+# shellcheck disable=SC1091
+. /etc/default/keyboard
+
+# Console: applica il layout scelto (default italiano) a ogni avvio, cosi' una
+# persistenza di una versione precedente riceve comunque il layout giusto.
+echo "console: layout $(console_layout || echo it)"
+apply_console "$(console_layout || echo it)"
+
+layout="${XKBLAYOUT:-it,us}"
+case "$layout" in
+    it) layout="it,us" ;;
+    us) layout="us,it" ;;
+esac
+
+# Conserva le opzioni dell'utente e garantisce un commutatore di gruppo.
+# Se la persistenza portava XKBOPTIONS vuoto, aggiunge il default Alt+Shift.
+options=""
+grp_seen=0
+if [ -n "${XKBOPTIONS:-}" ]; then
+    IFS=',' read -r -a _opts <<< "${XKBOPTIONS}"
+    for opt in "${_opts[@]}"; do
+        case "$opt" in
+            grp:*) grp_seen=1; options="${options:+$options,}$opt" ;;
+            "") ;;
+            *) options="${options:+$options,}$opt" ;;
+        esac
+    done
+fi
+if [ "$grp_seen" = 0 ]; then
+    options="${options:+$options,}grp:alt_shift_toggle"
+fi
+
+model="${XKBMODEL:-pc105}"
+variant="${XKBVARIANT:-}"
+backspace="${BACKSPACE:-guess}"
+
+cat > /etc/default/keyboard <<EOF
+XKBMODEL="$model"
+XKBLAYOUT="$layout"
+XKBVARIANT="$variant"
+XKBOPTIONS="$options"
+BACKSPACE="$backspace"
+EOF
+# Xorg/LightDM: il file viene rigenerato a ogni avvio dal layout salvato.
+write_xorg "$layout"

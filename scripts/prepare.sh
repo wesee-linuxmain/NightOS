@@ -97,7 +97,8 @@ log "riepilogo"
 cat <<EOF
   suite di build : trixie (Debian 13 stable)
   rootfs        : $PROJECT_DIR/build/rootfs
-  immagine      : $PROJECT_DIR/dist/NightOS.img
+  immagine      : $(nightos_artifact_path image)
+  ISO           : $(nightos_artifact_path iso)
   log           : $LOGFILE
 EOF
 log "ambiente pronto"

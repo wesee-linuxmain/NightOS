@@ -32,9 +32,36 @@ COUNT_U="$(awk -F: -v u="$USER_NAME" '$1==u{print $3}' /etc/subuid 2>/dev/null |
 BASE_G="$(awk -F: -v u="$USER_NAME" '$1==u{print $2}' /etc/subgid 2>/dev/null | head -1)"
 COUNT_G="$(awk -F: -v u="$USER_NAME" '$1==u{print $3}' /etc/subgid 2>/dev/null | head -1)"
 
+flat_fallback() {
+  # Rootfs piatto (file dell'utente): unshare -r lo rende root nella namespace
+  # senza bisogno di newuidmap. E' la modalita' usata quando il sandbox
+  # impedisce la mappatura del range subuid (NoNewPrivs=1).
+  echo "[ns-exec] mappatura subuid non disponibile: uso unshare -r" >&2
+  exec unshare --map-root-user --mount --pid --fork --mount-proc "$@"
+}
+
+# Rootfs piatto (albero dell'utente, proprietari dei pacchetti applicati solo
+# con le pseudo-definizioni di mksquashfs): la mappatura multi-uid renderebbe
+# root un uid del range subuid, che NON possiede i file del rootfs, e ogni
+# scrittura in /etc o /usr finirebbe con "Permesso negato". In quel caso serve
+# la mappatura singola (root = utente), come gia' fa fix-ownership.sh.
+FLAT_ROOTFS="${BUILD_ROOT:-/var/tmp/nightos-build}/rootfs"
+if [ -d "$FLAT_ROOTFS" ] && [ "$(stat -c %u "$FLAT_ROOTFS" 2>/dev/null)" = "$(id -u)" ]; then
+  flat_fallback "$@"
+fi
+
 if [ -z "$BASE_U" ] || [ -z "$COUNT_U" ]; then
-  echo "[ns-exec] nessun range subuid per $USER_NAME; uso --map-auto" >&2
-  exec unshare --map-auto --map-root-user --mount --pid --fork --mount-proc "$@"
+  flat_fallback "$@"
+fi
+
+# La mappatura multi-uid richiede newuidmap; se il sandbox lo impedisce si
+# continua con la mappatura singola, valida per un rootfs gia' dell'utente.
+if ! unshare --user \
+       --map-users "0:${BASE_U}:${COUNT_U}" \
+       --map-groups "0:${BASE_G:-$BASE_U}:${COUNT_G:-$COUNT_U}" \
+       --setuid 0 --setgid 0 \
+       --mount --pid --fork --mount-proc true 2>/dev/null; then
+  flat_fallback "$@"
 fi
 
 exec unshare --user \

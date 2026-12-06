@@ -20,6 +20,8 @@ IMAGE=/run/nightos/medium/system/nightos.squashfs
 LIST=/usr/share/nightos/prefetch.list
 STATE=/run/nightos/prefetch-state
 CHUNK_MB=64                                # letti 64 MiB per volta, poi controllo
+RATE_MBPS="${NIGHTOS_PREFETCH_RATE_MBPS:-32}" # limite in MB/s: su USB evita di saturare il profilo
+case "$RATE_MBPS" in ''|*[!0-9]*) RATE_MBPS=32 ;; esac
 # Riserva di memoria e profilo: li decide l'initramfs in base alla RAM totale
 # rispetto alla dimensione dell'immagine (max/balanced/low/usb). La variabile
 # d'ambiente resta la via per forzare un valore diverso in una singola esecuzione.
@@ -38,6 +40,11 @@ esac
 # senza squashfs montato (avvio non NightOS) non c'e' nulla da fare
 [ -d "$SQUASH_MNT" ] || { echo "off" > "$STATE" 2>/dev/null; exit 0; }
 echo "running" > "$STATE"
+# Anche invocato a mano, il prefetch non deve competere con il desktop. Lo
+# scheduler di un dispositivo USB (mq-deadline) non applica IOSchedulingClass
+# =idle: la pausa nel ciclo full() e' il limite effettivo.
+command -v ionice >/dev/null 2>&1 && ionice -c 3 -p $$ 2>/dev/null || true
+command -v renice >/dev/null 2>&1 && renice 19 -p $$ >/dev/null 2>&1 || true
 # se il servizio viene fermato (spegnimento, timeout, segnale) lo stato non deve
 # restare "running": la cache e' parziale e chi lo legge deve saperlo.
 trap 'echo "partial" > "$STATE" 2>/dev/null' TERM INT HUP
@@ -45,15 +52,25 @@ trap 'echo "partial" > "$STATE" 2>/dev/null' TERM INT HUP
 avail_mb() { awk '/^MemAvailable:/{print int($2/1024)}' /proc/meminfo 2>/dev/null || echo 0; }
 
 # 1. componenti caldi: i file che l'avvio della sessione legge subito.
-#    L'elenco e' generato alla build (solo percorsi esistenti) e contiene
-#    poche decine di file: pochi MiB, letti in millisecondi.
+#    L'elenco e' generato alla build (solo percorsi esistenti). Il limite di
+#    rate vale anche qui: un file grande non deve saturare la chiavetta mentre
+#    il desktop sta partendo.
 hot() {
     [ -r "$LIST" ] || return 0
-    local p n=0
+    local p n=0 bytes=0 size chunk=33554432
     while IFS= read -r p; do
         [ -n "$p" ] || continue
         [ -f "$SQUASH_MNT/$p" ] || continue
-        if cat "$SQUASH_MNT/$p" >/dev/null 2>&1; then n=$((n + 1)); fi
+        size=$(stat -c %s "$SQUASH_MNT/$p" 2>/dev/null || echo 0)
+        if cat "$SQUASH_MNT/$p" >/dev/null 2>&1; then
+            n=$((n + 1))
+            bytes=$((bytes + size))
+        fi
+        if [ "$RATE_MBPS" -gt 0 ] && [ "$bytes" -ge "$chunk" ]; then
+            delay=$(( 32 / RATE_MBPS ))
+            [ "$delay" -gt 0 ] && sleep "$delay"
+            bytes=0
+        fi
     done < "$LIST"
     echo "componenti caldi in cache: $n"
 }
@@ -74,6 +91,12 @@ full() {
         dd if="$IMAGE" of=/dev/null bs=4M skip=$((pos / 1024 / 1024 / 4)) count=$((CHUNK_MB / 4)) \
            status=none 2>/dev/null || return 1
         pos=$((pos + CHUNK_MB * 1024 * 1024))
+        # ~32 MB/s per default: la lettura resta in background e il profilo
+        # LibreWolf sulla stessa chiavetta non viene messo in attesa.
+        if [ "$RATE_MBPS" -gt 0 ]; then
+            delay=$(( CHUNK_MB / RATE_MBPS ))
+            [ "$delay" -gt 0 ] && sleep "$delay"
+        fi
     done
     echo "system image in cache: $((size / 1024 / 1024)) MiB"
 }

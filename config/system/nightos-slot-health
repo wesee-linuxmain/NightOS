@@ -66,5 +66,29 @@ if [ "$STATE_WRITE_FAIL" -eq 0 ]; then
 fi
 [ "$STATE_WRITE_FAIL" -eq 0 ] || fail "stato dello slot non scrivibile"
 
+# GRUB: questo avvio ha raggiunto un sistema funzionante. recordfail=0 ferma
+# il conteggio dei tentativi falliti; next/fallback riallineano la scelta del
+# bootloader allo stato appena confermato (dopo un rollback deciso dall'initramfs
+# potrebbero indicare ancora lo slot guasto).
+OTHER=a
+[ "$SLOT" = a ] && OTHER=b
+if command -v nightos-grubenv >/dev/null 2>&1; then
+    if nightos-grubenv set "next=$SLOT" "fallback=$OTHER" tries=0 recordfail=0; then
+        note "grubenv aggiornato (next=$SLOT, fallback=$OTHER, tries=0)"
+    else
+        note "grubenv non aggiornato: il prossimo avvio userebbe i marcatori"
+    fi
+fi
+
+# Marcatore di avvio per GRUB: deve indicare lo stesso slot dello stato, anche
+# quando la conferma arriva da qui (l'initramfs lo scrive gia' a ogni cambio).
+if [ -d "$MEDIUM/boot" ]; then
+    case "$SLOT" in
+        b) : > "$MEDIUM/boot/slot-b" 2>/dev/null || true; rm -f "$MEDIUM/boot/slot-a" 2>/dev/null || true ;;
+        *) : > "$MEDIUM/boot/slot-a" 2>/dev/null || true; rm -f "$MEDIUM/boot/slot-b" 2>/dev/null || true ;;
+    esac
+    sync
+fi
+
 note "slot $SLOT confermato (known_good=$SLOT)"
 exit 0

@@ -1,0 +1,59 @@
+#!/bin/sh
+# NightOS - exitrd di spegnimento.
+#
+# systemd-shutdown, dopo aver fermato i servizi e sincronizzato i filesystem,
+# passa il controllo a questo script (switch_root su /run/initramfs). Il vecchio
+# root e' montato su /oldroot e contiene l'overlay con la persistenza: un
+# umount normale non puo' riuscire mentre l'overlay e' vivo. Dopo il sync i dati
+# sono su disco; il detach lazy del vecchio root rilascia overlay, squashfs,
+# supporto e persistenza nell'ordine corretto, senza MNT_FORCE e senza timeout
+# abbreviati.
+
+export PATH=/sbin:/bin:/usr/sbin:/usr/bin
+
+# Il bind dell'initramfs usato come exitrd non include i submount /proc,
+# /sys e /dev: si ricreano qui. devtmpfs serve anche per poter scrivere la
+# diagnostica su ttyS0 e per gli applet che aprono /dev/console.
+mkdir -p /dev /proc /sys
+mount -t devtmpfs devtmpfs /dev 2>/dev/null || true
+if [ -w /dev/ttyS0 ]; then
+    exec >/dev/ttyS0 2>&1
+fi
+echo "nightos-shutdown: avvio (azione=${1:-poweroff})"
+
+# Il bind dell'initramfs usato come exitrd non include i mount /proc e /sys
+# (un bind semplice non copia i submount). umount legge /proc/mounts: senza
+# /proc non troverebbe /oldroot. I mount sono locali al nuovo root e cadono
+# con lui.
+mkdir -p /proc /sys
+mount -t proc proc /proc 2>/dev/null || true
+mount -t sysfs sysfs /sys 2>/dev/null || true
+
+echo "nightos-shutdown: sync iniziale"
+sync
+
+# Prima si tenta uno smontaggio ordinato; l'overlay vivo lo rende spesso
+# impossibile. In quel caso si stacca il sottoalbero e si lascia al sync
+# successivo il compito di completare il writeback. "-f" resta confinato
+# all'ultimo passo: systemd-shutdown ha gia' fermato i servizi e sincronizzato.
+if umount /oldroot 2>/dev/null; then
+    echo "nightos-shutdown: /oldroot smontato"
+else
+    umount -l /oldroot 2>/dev/null || echo "nightos-shutdown: /oldroot non staccato"
+    echo "nightos-shutdown: /oldroot staccato in modo lazy"
+fi
+
+# Il sync dopo il detach e' quello che conta: attende il writeback dei dati
+# gia' scritti, compresi journal e cache della persistenza. L'attesa breve
+# lascia al kernel il tempo di rilasciare gli ultimi riferimenti.
+echo "nightos-shutdown: flush finale (2s)"
+sync
+sleep 2
+sync
+echo "nightos-shutdown: poweroff/reboot"
+
+case "$1" in
+    reboot|kexec) reboot -f ;;
+    halt)         halt -f ;;
+    *)            poweroff -f ;;
+esac

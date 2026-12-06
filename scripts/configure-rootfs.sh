@@ -5,7 +5,13 @@
 set -Eeuo pipefail
 
 CONFIG="${1:-/tmp/nightos-config}"
-NIGHTOS_VERSION="${NIGHTOS_VERSION:-1.0}"
+# Versione e data arrivano dall'ambiente preparato da apply-config.sh, che le
+# legge da config/build.conf: nessun valore duplicato nel chroot.
+NIGHTOS_VERSION="${NIGHTOS_VERSION:?NIGHTOS_VERSION non impostata}"
+NIGHTOS_SOURCE_DATE="${NIGHTOS_SOURCE_DATE:-2026-12-05T00:00:00Z}"
+LIBREWOLF_VERSION="${LIBREWOLF_VERSION:-161.0-1}"
+SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-1796428800}"
+export NIGHTOS_SOURCE_DATE LIBREWOLF_VERSION SOURCE_DATE_EPOCH
 export DEBIAN_FRONTEND=noninteractive
 export LC_ALL=C
 log() { printf '\033[1;36m[configure]\033[0m %s\n' "$*"; }
@@ -28,6 +34,22 @@ log "rimozione del meta-pacchetto cinnamon e delle sue dipendenze orfane"
 apt-get purge -y cinnamon >/dev/null 2>&1 || true
 apt-get autoremove -y --purge >/dev/null 2>&1 || true
 
+log "pacchetti di supporto: SFTP, VA-API Intel precedente, manuali"
+EXTRA_PKGS="openssh-client i965-va-driver man-db"
+extra_missing=""
+for p in $EXTRA_PKGS; do
+  dpkg-query -W -f='${Status}' "$p" 2>/dev/null | grep -q 'install ok installed' \
+    || extra_missing="$extra_missing $p"
+done
+if [ -n "$extra_missing" ]; then
+  log "  da installare:$extra_missing"
+  apt-get update -qq || { echo "ERRORE: indici APT non aggiornabili (pacchetti di supporto)" >&2; exit 1; }
+  apt-get install -y --no-install-recommends $EXTRA_PKGS \
+    || { echo "ERRORE: installazione dei pacchetti di supporto non riuscita" >&2; exit 1; }
+else
+  log "  gia' installati"
+fi
+
 log "locale: inglese predefinito, italiano selezionabile al primo avvio"
 # Entrambi i locale sono generati: il primo avvio sceglie la lingua e deve
 # poter passare dall'inglese all'italiano senza rigenerare nulla a runtime
@@ -48,8 +70,6 @@ find /usr/share/locale -mindepth 1 -maxdepth 1 -type d \
 find /usr/share/doc -mindepth 2 -maxdepth 2 ! -name copyright \
   -exec rm -rf {} + 2>/dev/null || true
 find /usr/share/doc -mindepth 2 -maxdepth 2 -type d -empty -delete 2>/dev/null || true
-# Manuali: consultabili online, non servono al sistema Live.
-find /usr/share/man -mindepth 1 -maxdepth 1 -type d -exec rm -rf {} + 2>/dev/null || true
 
 mkdir -p /etc/default
 # Inglese predefinito assoluto: primo avvio, greeter, sessione XFCE, menu,
@@ -59,10 +79,23 @@ printf 'LANG=en_US.UTF-8\nLC_ALL=en_US.UTF-8\n' > /etc/default/locale
 printf 'LANG=en_US.UTF-8\nCODE=en_US.UTF-8\n' > /etc/locale.conf
 cat > /etc/default/keyboard <<'EOF'
 XKBMODEL="pc105"
-XKBLAYOUT="us"
+XKBLAYOUT="it,us"
 XKBVARIANT=""
 XKBOPTIONS="grp:alt_shift_toggle"
 BACKSPACE="guess"
+EOF
+# Il server X non legge /etc/default/keyboard: senza questo file resta sul
+# layout compilato (us). Viene rigenerato da nightos-firstboot/nightos-keyboard.
+install -d -m 0755 /etc/X11/xorg.conf.d
+cat > /etc/X11/xorg.conf.d/00-keyboard.conf <<'EOF'
+Section "InputClass"
+    Identifier "system-keyboard"
+    MatchIsKeyboard "on"
+    Option "XkbModel" "pc105"
+    Option "XkbLayout" "it,us"
+    Option "XkbVariant" ""
+    Option "XkbOptions" "grp:alt_shift_toggle"
+EndSection
 EOF
 cat > /etc/default/console-setup <<'EOF'
 ACTIVE_CONSOLES="/dev/tty[1-6]"
@@ -71,6 +104,11 @@ CODESET="Lat15"
 FONTFACE="Fixed"
 FONTSIZE="8x16"
 EOF
+# Layout della console: console-setup (setupcon) applica XKBLAYOUT di
+# /etc/default/keyboard anche alla console. Italiano predefinito, inglese
+# selezionabile con 'sudo nightos-keyboard --console us'. /etc/vconsole.conf
+# non si tocca: su Debian e' un symlink a /etc/default/keyboard e scriverlo
+# cancellerebbe la configurazione della tastiera (successo in questa sessione).
 
 log "migrazione da MyLinux Portable 0.2 (solo se il rootfs e' quello vecchio)"
 # Un rootfs costruito prima della rinomina contiene ancora utente, comandi e
@@ -129,16 +167,34 @@ if id nightos >/dev/null 2>&1 && \
   log "  rimosso l'utente precreato nightos (password vuota, nessun dato da conservare)"
 fi
 
-log "sudo senza password per il gruppo sudo (l'utente creato al primo avvio vi appartiene)"
+log "sudo per il gruppo sudo, con password (l'utente creato al primo avvio vi appartiene)"
 # La policy e' sul gruppo: non dipende dal nome scelto dall'utente e non va
-# riscritta quando l'account viene creato, adottato o rinominato.
+# riscritta quando l'account viene creato, adottato o rinominato. La password
+# resta obbligatoria: il primo utente e' amministratore, non un privilegio
+# silenzioso per chiunque usi la sessione.
 install -d -m 0755 /etc/sudoers.d
+# La regola %sudo ALL e' gia' in /etc/sudoers del pacchetto: ripeterla qui
+# produceva due voci identiche in sudo -l. Si aggiunge solo il default utile
+# alle sessioni non interattive; la password resta obbligatoria.
 cat > /etc/sudoers.d/90-nightos <<'EOF'
-%sudo ALL=(ALL:ALL) NOPASSWD: ALL
 Defaults:%sudo !requiretty
 EOF
 chmod 0440 /etc/sudoers.d/90-nightos
 visudo -c >/dev/null 2>&1 || { echo "ERRORE: sudoers non valido" >&2; exit 1; }
+
+# La regola udev di alsa-utils nella snapshot Debian ha due LABEL identiche
+# (alsa_restore_go) e nessuna alsa_restore_std: udev segnala GOTO senza label
+# a ogni avvio. Un override in /etc corregge solo la seconda label, senza
+# toccare il file del pacchetto e senza perdere il restore ALSA.
+if [ -f /usr/lib/udev/rules.d/90-alsa-restore.rules ]; then
+  install -d -m 0755 /etc/udev/rules.d
+  awk '
+    /^LABEL="alsa_restore_go"$/ { n++; if (n == 2) { print "LABEL=\"alsa_restore_std\""; next } }
+    { print }
+  ' /usr/lib/udev/rules.d/90-alsa-restore.rules > /etc/udev/rules.d/90-alsa-restore.rules
+  chmod 0644 /etc/udev/rules.d/90-alsa-restore.rules
+  log "  override udev ALSA: seconda label alsa_restore_go -> alsa_restore_std"
+fi
 
 log "prima configurazione: l'account viene creato al primo avvio"
 # Nessun autologin e nessun utente precreato: al primo avvio il wizard gira
@@ -227,6 +283,13 @@ COMPONENTS=$(cd "$CONFIG" && ls -1 nightos-* 2>/dev/null | tr '\n' ' ')
 for f in $COMPONENTS; do
   if [ -f "$CONFIG/$f" ]; then install -m 0755 "$CONFIG/$f" "/usr/local/sbin/$f"; fi
 done
+# I comandi che servono a chi usa il sistema (non solo a root) stanno anche in
+# /usr/local/bin: /usr/local/sbin non e' nel PATH degli utenti normali, dove
+# 'nightos-version' risultava "comando non trovato" senza sudo.
+install -d -m 0755 /usr/local/bin
+if [ -f "$CONFIG/nightos-version" ]; then
+  install -m 0755 "$CONFIG/nightos-version" /usr/local/bin/nightos-version
+fi
 
 log "comando 'update nightos'"
 # In questa immagine non esiste un comando 'update': la build lo verifica in
@@ -321,6 +384,9 @@ fi
 if [ -f "$CONFIG/initramfs/init" ]; then
   install -m 0755 "$CONFIG/initramfs/init" /usr/share/nightos/initramfs/init
 fi
+if [ -f "$CONFIG/initramfs/shutdown" ]; then
+  install -m 0755 "$CONFIG/initramfs/shutdown" /usr/share/nightos/initramfs/shutdown
+fi
 if [ -f "$CONFIG/grub/grub.cfg" ]; then
   install -m 0644 "$CONFIG/grub/grub.cfg" /usr/share/nightos/grub.cfg
 fi
@@ -342,7 +408,7 @@ fi
 if [ -f /etc/systemd/system/nightos-firewall.service ]; then
   install -m 0644 /etc/systemd/system/nightos-firewall.service /usr/share/nightos/etc/systemd/system/
 fi
-for u in nightos-prefetch.service nightos-prefetch.timer nightos-firstboot.service; do
+for u in nightos-prefetch.service nightos-prefetch.timer nightos-firstboot.service nightos-keyboard.service; do
   [ -f "/etc/systemd/system/$u" ] && install -m 0644 "/etc/systemd/system/$u" /usr/share/nightos/etc/systemd/system/
 done
 if [ -f /etc/xdg/autostart/nightos-wallpaper.desktop ]; then
@@ -432,7 +498,7 @@ VERSION_ID="${NIGHTOS_VERSION}"
 NIGHTOS_VERSION=${NIGHTOS_VERSION}
 NIGHTOS_BASE="Debian 13 trixie"
 NIGHTOS_BUILD=$KVER_BUILD
-NIGHTOS_BUILD_DATE=$(date -Is)
+NIGHTOS_BUILD_DATE="${NIGHTOS_SOURCE_DATE:-2026-12-05T00:00:00Z}"
 NIGHTOS_KERNEL=$KVER_BUILD
 EOF
 
@@ -592,7 +658,7 @@ cat > /etc/motd <<'EOF'
   nightos-version                 version and update status
   sudo nightos-backup / nightos-restore   back up and restore your data
 
-  sudo <command>      administrator privileges (no password)
+  sudo <command>      administrator privileges (password required)
 
   Safe shutdown: sudo poweroff  (or the XFCE menu)
 
@@ -615,6 +681,38 @@ if ! dpkg-query -W -f='${Status}' light-locker 2>/dev/null | grep -q 'install ok
   apt-get update -qq || { echo "ERRORE: indici APT non aggiornabili (serve light-locker)" >&2; exit 1; }
   apt-get install -y --no-install-recommends light-locker \
     || { echo "ERRORE: installazione di light-locker non riuscita" >&2; exit 1; }
+fi
+
+log "PolicyKit, shim file manager e accelerazione video"
+# Un rootfs gia' creato non rilegge packages.list: questi componenti servono al
+# dialogo di autorizzazione (volume di sistema), allo shim D-Bus di xfdesktop e
+# alla decodifica video VA-API. L'elenco e' lo stesso di packages.list.
+EXTRA_PKGS="mate-polkit gir1.2-gtk-3.0 mesa-va-drivers intel-media-va-driver vainfo"
+extra_missing=""
+for p in $EXTRA_PKGS; do
+  dpkg-query -W -f='${Status}' "$p" 2>/dev/null | grep -q 'install ok installed' \
+    || extra_missing="$extra_missing $p"
+done
+if [ -n "$extra_missing" ]; then
+  log "  da installare:$extra_missing"
+  apt-get update -qq || { echo "ERRORE: indici APT non aggiornabili (servono:$extra_missing)" >&2; exit 1; }
+  apt-get install -y --no-install-recommends $EXTRA_PKGS \
+    || { echo "ERRORE: installazione di$extra_missing non riuscita" >&2; exit 1; }
+else
+  log "  gia' installati: $EXTRA_PKGS"
+fi
+
+log "backend GVFS per SMB/SFTP e network:/// di Nemo"
+# Un rootfs gia' creato non rilegge packages.list. gvfs da solo non include i
+# backend: senza gvfs-backends Nemo non apre network:///, smb:// o sftp://.
+# Non serve un server Samba: il pacchetto contiene solo i client GVFS.
+GVFS_BACKENDS="gvfs-backends"
+if ! dpkg-query -W -f='${Status}' "$GVFS_BACKENDS" 2>/dev/null | grep -q 'install ok installed'; then
+  apt-get update -qq || { echo "ERRORE: indici APT non aggiornabili (serve $GVFS_BACKENDS)" >&2; exit 1; }
+  apt-get install -y --no-install-recommends "$GVFS_BACKENDS" \
+    || { echo "ERRORE: installazione di $GVFS_BACKENDS non riuscita" >&2; exit 1; }
+else
+  log "  gia' installato: $GVFS_BACKENDS"
 fi
 
 log "strumenti per aggiornamenti A/B e migrazione (curl, fdisk, dosfstools)"
@@ -688,6 +786,36 @@ if [ -d "$CONFIG/xfce" ]; then
   for f in "$CONFIG"/xfce/xfconf/*.xml; do
     if [ -f "$f" ]; then install -m 0644 "$f" /etc/xdg/xfce4/xfconf/xfce-perchannel-xml/; fi
   done
+  # Menu principale: le utility con X-XFCE-SettingsDialog restano nel
+  # Gestore delle impostazioni, che usa xfce-settings-manager.menu. L'override
+  # evita la duplicazione nel solo menu principale.
+  if [ -f "$CONFIG/xfce/menus/xfce-applications.menu" ]; then
+    install -d -m 0755 /etc/xdg/menus
+    if [ -e /etc/xdg/menus/xfce-applications.menu ] && \
+       ! dpkg-divert --list /etc/xdg/menus/xfce-applications.menu 2>/dev/null | grep -q 'nightos'; then
+      dpkg-divert --package nightos \
+        --divert /etc/xdg/menus/xfce-applications.menu.libgarcon \
+        --rename /etc/xdg/menus/xfce-applications.menu
+    fi
+    install -m 0644 "$CONFIG/xfce/menus/xfce-applications.menu" /etc/xdg/menus/xfce-applications.menu
+  fi
+  # Helper delle applicazioni preferite: i valori Debian di xfce4-helpers
+  # puntano a thunderbird, thunar e wrapper non installati. Nemo, Konsole e
+  # LibreWolf sono i programmi predefiniti di NightOS; non c'e' un client mail.
+  if [ -f "$CONFIG/xfce/helpers.rc" ]; then
+    install -d -m 0755 /etc/xdg/xfce4
+    if [ -e /etc/xdg/xfce4/helpers.rc ] && \
+       ! dpkg-divert --list /etc/xdg/xfce4/helpers.rc 2>/dev/null | grep -q 'nightos'; then
+      dpkg-divert --package nightos \
+        --divert /etc/xdg/xfce4/helpers.rc.xfce4-helpers \
+        --rename /etc/xdg/xfce4/helpers.rc
+    fi
+    install -m 0644 "$CONFIG/xfce/helpers.rc" /etc/xdg/xfce4/helpers.rc
+  fi
+  if [ -f "$CONFIG/xfce/helpers/nightos-nemo.desktop" ]; then
+    install -d -m 0755 /usr/share/xfce4/helpers
+    install -m 0644 "$CONFIG/xfce/helpers/nightos-nemo.desktop" /usr/share/xfce4/helpers/nightos-nemo.desktop
+  fi
   install -m 0755 "$CONFIG/xfce/nightos-wallpaper" /usr/local/bin/nightos-wallpaper
   install -d -m 0755 /etc/xdg/autostart
   cat > /etc/xdg/autostart/nightos-wallpaper.desktop <<'EOF'
@@ -706,6 +834,65 @@ EOF
   fi
 else
   echo "avviso: $CONFIG/xfce assente, nessun branding" >&2
+fi
+
+log "file manager XFCE: shim D-Bus verso Nemo"
+# xfdesktop usa org.xfce.FileManager/org.xfce.Trash; thunar-data fornisce il
+# servizio ma il binario Thunar non e' installato. Lo shim possiede il nome e
+# inoltra le operazioni a Nemo/GIO, senza cambiare il file manager predefinito.
+install -m 0755 "$CONFIG/nightos-filemanager-service" /usr/local/bin/nightos-filemanager-service
+install -d -m 0755 /usr/share/dbus-1/services
+# I servizi Thunar e il servizio omonimo di Nemo non devono restare nella
+# directory attiva: D-Bus scansiona la directory e due definizioni dello stesso
+# nome rendevano org.freedesktop.FileManager1 non attivabile. I file vengono
+# spostati fuori, non cancellati, e le sostituzioni restano tracciate da dpkg.
+DISABLED_DBUS=/usr/share/nightos/disabled/dbus-services
+install -d -m 0755 "$DISABLED_DBUS"
+for s in org.xfce.FileManager.service org.xfce.Thunar.service \
+         org.xfce.Thunar.FileManager1.service nemo.FileManager1.service; do
+  if [ -e "/usr/share/dbus-1/services/$s" ] && \
+     ! grep -q 'nightos-filemanager-service' "/usr/share/dbus-1/services/$s" 2>/dev/null; then
+    dpkg-divert --package nightos --divert "$DISABLED_DBUS/$s" --rename "/usr/share/dbus-1/services/$s"
+  fi
+  # residui del vecchio schema di diversione (*.thunar): fuori dalla directory
+  if [ -e "/usr/share/dbus-1/services/$s.thunar" ]; then
+    mv -f "/usr/share/dbus-1/services/$s.thunar" "$DISABLED_DBUS/$s.thunar"
+  fi
+done
+install -m 0644 "$CONFIG/dbus/org.xfce.FileManager.service" /usr/share/dbus-1/services/org.xfce.FileManager.service
+install -m 0644 "$CONFIG/dbus/org.freedesktop.FileManager1.service" /usr/share/dbus-1/services/org.freedesktop.FileManager1.service
+
+log "PolicyKit: agente di autenticazione nella sessione XFCE"
+# UDisks2 richiede auth_admin_keep per i volumi di sistema: senza agente il
+# dialogo non puo' comparire e il mount fallisce con "Not authorized".
+[ -x /usr/libexec/polkit-mate-authentication-agent-1 ] \
+  || { echo "ERRORE: agente polkit di mate-polkit assente" >&2; exit 1; }
+install -d -m 0755 /etc/xdg/autostart
+install -m 0644 "$CONFIG/autostart/nightos-polkit-agent.desktop" /etc/xdg/autostart/nightos-polkit-agent.desktop
+
+log "tastiera: configurazione X e migrazione delle persistenza esistenti"
+install -m 0755 "$CONFIG/nightos-keyboard" /usr/local/sbin/nightos-keyboard
+cat > /etc/systemd/system/nightos-keyboard.service <<'EOF'
+[Unit]
+Description=NightOS keyboard layout for X
+After=local-fs.target nightos-firstboot.service
+Before=lightdm.service
+ConditionPathExists=/etc/default/keyboard
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/nightos-keyboard
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target
+EOF
+install -m 0644 /etc/systemd/system/nightos-keyboard.service /usr/share/nightos/etc/systemd/system/
+
+log "LibreWolf: decodifica video VA-API"
+if [ -d /usr/share/librewolf ]; then
+  install -d -m 0755 /usr/share/librewolf/defaults/pref
+  install -m 0644 "$CONFIG/librewolf/nightos-vaapi.js" /usr/share/librewolf/defaults/pref/nightos-vaapi.js
 fi
 
 log "componenti da precaricare (elenco generato solo con i percorsi esistenti)"
@@ -740,6 +927,48 @@ for p in \
   usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf \
   usr/share/xfce4/panel/plugins/whiskermenu.desktop; do
   [ -e "/$p" ] && echo "$p" >> /usr/share/nightos/prefetch.list
+done
+# Konsole carica molte librerie KF6/Qt e i suoi plugin: su USB a freddo sono
+# letture sparse che possono dominare i primi secondi di avvio. Aggiungiamo al
+# prefetch le dipendenze reali del binario (lette con ldd, quindi senza elenchi
+# da mantenere a mano), i plugin e le cache di icone/font gia' presenti.
+add_prefetch() {
+  # il valore di ritorno resta 0 anche quando il file non esiste: la funzione
+  # viene chiamata sotto set -e e un ultimo elemento assente non deve fermare
+  # la configurazione. /lib e /lib64 sono collegamenti a usr/lib nell'immagine:
+  # normalizziamo i percorsi di ldd per avere una sola forma nell'elenco.
+  local p="$1"
+  case "$p" in lib/*) p="usr/$p" ;; lib64/*) p="usr/$p" ;; esac
+  if [ -e "/$p" ]; then echo "$p" >> /usr/share/nightos/prefetch.list; fi
+  return 0
+}
+for bin in usr/bin/konsole usr/bin/kded6 usr/bin/kbuildsycoca6; do
+  [ -x "/$bin" ] || continue
+  while IFS= read -r lib; do
+    add_prefetch "${lib#/}"
+  done < <(ldd "/$bin" 2>/dev/null | awk '/=> \// {print $3}' || true)
+done
+for dir in \
+  usr/lib/x86_64-linux-gnu/qt6/plugins/platforms \
+  usr/lib/x86_64-linux-gnu/qt6/plugins/konsoleplugins \
+  usr/lib/x86_64-linux-gnu/qt6/plugins/kf6/parts; do
+  [ -d "/$dir" ] || continue
+  find "/$dir" -maxdepth 1 -type f -name '*.so' -printf '%P\n' 2>/dev/null | while IFS= read -r f; do
+    add_prefetch "$dir/$f"
+  done
+done
+for f in \
+  usr/lib/x86_64-linux-gnu/qt6/plugins/platforms/libqxcb.so \
+  usr/lib/x86_64-linux-gnu/qt6/plugins/konsoleplugins/konsolepart.so \
+  usr/share/icons/Adwaita/icon-theme.cache \
+  usr/share/icons/hicolor/icon-theme.cache \
+  usr/share/icons/breeze/index.theme \
+  usr/share/icons/breeze/icon-theme.cache \
+  usr/share/applications/org.kde.konsole.desktop; do
+  add_prefetch "$f"
+done
+for f in /var/cache/fontconfig/*.cache-*; do
+  [ -e "$f" ] && add_prefetch "${f#/}"
 done
 log "  $(wc -l < /usr/share/nightos/prefetch.list) file nell'elenco"
 
@@ -790,8 +1019,8 @@ if dpkg-query -W -f='${Status}' librewolf 2>/dev/null | grep -q 'install ok inst
   log "  gia' installato: $(dpkg-query -W -f='${Version}' librewolf)"
 else
   apt-get update -qq || { echo "ERRORE: indici APT non aggiornabili (LibreWolf richiede la rete in fase di build)" >&2; exit 1; }
-  apt-get install -y --no-install-recommends librewolf \
-    || { echo "ERRORE: installazione di LibreWolf non riuscita" >&2; exit 1; }
+  apt-get install -y --no-install-recommends "librewolf=${LIBREWOLF_VERSION}" \
+    || { echo "ERRORE: installazione di LibreWolf ${LIBREWOLF_VERSION} non riuscita" >&2; exit 1; }
 fi
 log "rimozione di Firefox ESR (sostituito da LibreWolf)"
 if dpkg-query -W -f='${Status}' firefox-esr 2>/dev/null | grep -q 'install ok installed'; then
@@ -820,6 +1049,9 @@ fi
 install -d -m 0755 /etc/xdg
 cat > /etc/xdg/mimeapps.list <<'EOF'
 [Default Applications]
+# Nemo e' il gestore file dell'ambiente: l'associazione esplicita evita che
+# l'apertura di una cartella dipenda dall'ordine del cache MIME.
+inode/directory=nemo.desktop;
 x-scheme-handler/http=librewolf.desktop
 x-scheme-handler/https=librewolf.desktop
 x-scheme-handler/ftp=librewolf.desktop
@@ -872,6 +1104,7 @@ EOF
 log "servizi"
 systemctl enable lightdm.service >/dev/null 2>&1 || true
 systemctl enable nightos-firstboot.service >/dev/null 2>&1 || true
+systemctl enable nightos-keyboard.service >/dev/null 2>&1 || true
 systemctl enable NetworkManager.service >/dev/null 2>&1 || true
 systemctl enable nightos-firewall.service >/dev/null 2>&1 || true
 systemctl enable nightos-memory-guard.timer >/dev/null 2>&1 || true
@@ -885,9 +1118,14 @@ systemctl mask wpa_supplicant.service >/dev/null 2>&1 || true
 # Timer pensati per un sistema installato: su un Live scrivono nell'overlay in
 # RAM (apt in background blocca inoltre gli aggiornamenti manuali).
 for t in apt-daily.timer apt-daily-upgrade.timer dpkg-db-backup.timer \
-         e2scrub_all.timer fstrim.timer; do
+         e2scrub_all.timer fstrim.timer man-db.timer; do
   systemctl disable "$t" >/dev/null 2>&1 || true
 done
+# Un'unita' mascherata non viene avviata, ma il collegamento di abilitazione
+# lasciato dal pacchetto resta nella directory dei wants: si rimuove, cosi' lo
+# stato del sistema e' coerente e non dipende dal fatto che il mask vinca.
+rm -f /etc/systemd/system/multi-user.target.wants/wpa_supplicant.service \
+      /etc/systemd/system/multi-user.target.wants/e2scrub_reap.service
 # e2scrub lavora su volumi LVM: non esiste nulla da controllare su una chiavetta
 systemctl mask e2scrub_reap.service >/dev/null 2>&1 || true
 systemctl set-default graphical.target >/dev/null 2>&1 || true
@@ -895,8 +1133,25 @@ systemctl set-default graphical.target >/dev/null 2>&1 || true
 log "machine-id vuoto (rigenerato ad ogni avvio live)"
 : > /etc/machine-id
 
+log "resolv.conf: rimuove i DNS della rete di build"
+# apply-config.sh copia il resolv.conf dell'host per far funzionare apt nel
+# chroot; non deve finire nell'immagine (indirizzi privati del build).
+printf '# Managed by NetworkManager at boot\n' > /etc/resolv.conf
+
 log "pulizia cache apt"
 rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/*.deb 2>/dev/null || true
+
+# Log della build (installazione pacchetti/alternative): non servono nel
+# sistema finale e contengono timestamp che rendono diversa ogni squashfs.
+# Le directory restano, i servizi le ricreeranno al primo uso.
+log "pulizia log di build"
+rm -f /var/log/alternatives.log /var/log/dpkg.log /var/log/dpkg.log.1 \
+      /var/log/apt/eipp.log.xz /var/log/apt/history.log /var/log/apt/term.log \
+      /var/log/faillog /var/log/lastlog /var/log/wtmp /var/log/btmp 2>/dev/null || true
+mkdir -p /var/log/apt 2>/dev/null || true
+# Cache di ldconfig: contiene dati dipendenti dagli mtime dell'installazione
+# e non e' necessaria nell'immagine; systemd la rigenera al primo avvio.
+rm -f /var/cache/ldconfig/aux-cache 2>/dev/null || true
 ldconfig 2>/dev/null || true
 
 log "configurazione completata"

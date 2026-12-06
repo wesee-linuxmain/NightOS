@@ -32,6 +32,11 @@ cdrom
 libata
 ahci
 libahci
+# ata_piix/ata_generic: controller IDE/PIIX (CD-ROM delle macchine virtuali e
+# ottici SATA in modalita' compatibile). Senza, /dev/sr0 non esiste e l'ISO
+# resta in attesa del supporto Live.
+ata_piix
+ata_generic
 nvme
 nvme-core
 

@@ -1,0 +1,552 @@
+#!/usr/bin/python3
+# NightOS - servizio D-Bus per xfdesktop.
+#
+# xfdesktop usa org.xfce.FileManager e org.xfce.Trash per aprire file,
+# cestinare, eliminare, rinominare e mostrare proprieta'. Thunar fornirebbe
+# questi servizi, ma in NightOS il file manager e' Nemo. Questo processo
+# possiede il nome org.xfce.FileManager e inoltra le operazioni a Nemo/GIO:
+# nessun file viene aperto con Thunar.
+#
+# Il servizio e' attivato dal bus di sessione su richiesta; non parte al boot.
+
+import os
+import subprocess
+import sys
+
+import gi
+
+gi.require_version("Gio", "2.0")
+gi.require_version("GLib", "2.0")
+from gi.repository import Gio, GLib
+
+GTK = None
+try:
+    gi.require_version("Gtk", "3.0")
+    from gi.repository import Gtk
+
+    _res = Gtk.init_check()
+    _ok = _res[0] if isinstance(_res, tuple) else _res
+    if _ok:
+        GTK = Gtk
+except Exception:
+    GTK = None
+
+BUS_NAME = "org.xfce.FileManager"
+OBJECT_PATH = "/org/xfce/FileManager"
+TRASH_PATH = "/org/xfce/Trash"
+# Nemo puo' essere attivato dal bus: 2,5 s erano troppo pochi e potevano
+# creare una seconda finestra mentre la prima stava ancora partendo.
+FILE_MANAGER_TIMEOUT_MS = 10000
+
+XML = """<node name="/org/xfce/FileManager">
+  <interface name="org.xfce.FileManager">
+    <method name="DisplayApplicationChooserDialog">
+      <arg direction="in" name="uri" type="s"/>
+      <arg direction="in" name="open" type="b"/>
+      <arg direction="in" name="preselect_default_checkbox" type="b"/>
+      <arg direction="in" name="display" type="s"/>
+      <arg direction="in" name="startup_id" type="s"/>
+    </method>
+    <method name="DisplayFolder">
+      <arg direction="in" name="uri" type="s"/>
+      <arg direction="in" name="display" type="s"/>
+      <arg direction="in" name="startup_id" type="s"/>
+    </method>
+    <method name="DisplayFolderAndSelect">
+      <arg direction="in" name="uri" type="s"/>
+      <arg direction="in" name="filename" type="s"/>
+      <arg direction="in" name="display" type="s"/>
+      <arg direction="in" name="startup_id" type="s"/>
+    </method>
+    <method name="DisplayFileProperties">
+      <arg direction="in" name="uri" type="s"/>
+      <arg direction="in" name="display" type="s"/>
+      <arg direction="in" name="startup_id" type="s"/>
+    </method>
+    <method name="Launch">
+      <arg direction="in" name="uri" type="s"/>
+      <arg direction="in" name="display" type="s"/>
+      <arg direction="in" name="startup_id" type="s"/>
+    </method>
+    <method name="Execute">
+      <arg direction="in" name="working_directory" type="s"/>
+      <arg direction="in" name="uri" type="s"/>
+      <arg direction="in" name="files" type="as"/>
+      <arg direction="in" name="display" type="s"/>
+      <arg direction="in" name="startup_id" type="s"/>
+    </method>
+    <method name="DisplayPreferencesDialog">
+      <arg direction="in" name="display" type="s"/>
+      <arg direction="in" name="startup_id" type="s"/>
+    </method>
+    <method name="CopyTo">
+      <arg direction="in" name="working_directory" type="s"/>
+      <arg direction="in" name="source_filenames" type="as"/>
+      <arg direction="in" name="target_filenames" type="as"/>
+      <arg direction="in" name="display" type="s"/>
+      <arg direction="in" name="startup_id" type="s"/>
+    </method>
+    <method name="CopyInto">
+      <arg direction="in" name="working_directory" type="s"/>
+      <arg direction="in" name="source_filenames" type="as"/>
+      <arg direction="in" name="target_filename" type="s"/>
+      <arg direction="in" name="display" type="s"/>
+      <arg direction="in" name="startup_id" type="s"/>
+    </method>
+    <method name="MoveInto">
+      <arg direction="in" name="working_directory" type="s"/>
+      <arg direction="in" name="source_filenames" type="as"/>
+      <arg direction="in" name="target_filename" type="s"/>
+      <arg direction="in" name="display" type="s"/>
+      <arg direction="in" name="startup_id" type="s"/>
+    </method>
+    <method name="LinkInto">
+      <arg direction="in" name="working_directory" type="s"/>
+      <arg direction="in" name="source_filenames" type="as"/>
+      <arg direction="in" name="target_filename" type="s"/>
+      <arg direction="in" name="display" type="s"/>
+      <arg direction="in" name="startup_id" type="s"/>
+    </method>
+    <method name="UnlinkFiles">
+      <arg direction="in" name="working_directory" type="s"/>
+      <arg direction="in" name="filenames" type="as"/>
+      <arg direction="in" name="display" type="s"/>
+      <arg direction="in" name="startup_id" type="s"/>
+    </method>
+    <method name="LaunchFiles">
+      <arg direction="in" name="working_directory" type="s"/>
+      <arg direction="in" name="filenames" type="as"/>
+      <arg direction="in" name="display" type="s"/>
+      <arg direction="in" name="startup_id" type="s"/>
+    </method>
+    <method name="RenameFile">
+      <arg direction="in" name="filename" type="s"/>
+      <arg direction="in" name="display" type="s"/>
+      <arg direction="in" name="startup_id" type="s"/>
+    </method>
+    <method name="CreateFile">
+      <arg direction="in" name="parent_directory" type="s"/>
+      <arg direction="in" name="content_type" type="s"/>
+      <arg direction="in" name="display" type="s"/>
+      <arg direction="in" name="startup_id" type="s"/>
+    </method>
+    <method name="CreateFileFromTemplate">
+      <arg direction="in" name="parent_directory" type="s"/>
+      <arg direction="in" name="template_uri" type="s"/>
+      <arg direction="in" name="display" type="s"/>
+      <arg direction="in" name="startup_id" type="s"/>
+    </method>
+  </interface>
+  <interface name="org.xfce.Trash">
+    <method name="DisplayTrash">
+      <arg direction="in" name="display" type="s"/>
+      <arg direction="in" name="startup_id" type="s"/>
+    </method>
+    <method name="EmptyTrash">
+      <arg direction="in" name="display" type="s"/>
+      <arg direction="in" name="startup_id" type="s"/>
+    </method>
+    <method name="MoveToTrash">
+      <arg direction="in" name="filenames" type="as"/>
+      <arg direction="in" name="display" type="s"/>
+      <arg direction="in" name="startup_id" type="s"/>
+    </method>
+    <method name="QueryTrash">
+      <arg direction="out" name="full" type="b"/>
+    </method>
+    <signal name="TrashChanged"/>
+  </interface>
+</node>
+"""
+
+
+class ServiceError(Exception):
+    pass
+
+
+def _to_file(name, cwd=""):
+    """Accept a file:-URI, another URI, an absolute path or a relative path."""
+    if name.startswith("file:") or "://" in name:
+        return Gio.File.new_for_uri(name)
+    if os.path.isabs(name):
+        return Gio.File.new_for_path(name)
+    if cwd:
+        base = Gio.File.new_for_uri(cwd) if cwd.startswith("file:") else Gio.File.new_for_path(cwd)
+        return base.resolve_relative_path(name)
+    return Gio.File.new_for_path(name)
+
+
+def _file_manager1(method, params):
+    connection = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+    connection.call_sync(
+        "org.freedesktop.FileManager1",
+        "/org/freedesktop/FileManager1",
+        "org.freedesktop.FileManager1",
+        method,
+        params,
+        None,
+        Gio.DBusCallFlags.NONE,
+        FILE_MANAGER_TIMEOUT_MS,
+        None,
+    )
+
+
+def _launch_nemo(uris):
+    args = ["nemo", "--no-desktop"] + list(uris)
+    try:
+        subprocess.Popen(args, close_fds=True, start_new_session=True)
+    except FileNotFoundError:
+        subprocess.Popen(["/usr/bin/nemo", "--no-desktop"] + list(uris),
+                         close_fds=True, start_new_session=True)
+
+
+def _show_folders(uris, startup_id=""):
+    try:
+        _file_manager1("ShowFolders", GLib.Variant("(ass)", (list(uris), startup_id or "")))
+        return
+    except GLib.Error:
+        pass
+    _launch_nemo(uris)
+
+
+def _show_items(uris, startup_id=""):
+    try:
+        _file_manager1("ShowItems", GLib.Variant("(ass)", (list(uris), startup_id or "")))
+        return
+    except GLib.Error:
+        pass
+    parents = []
+    for uri in uris:
+        f = _to_file(uri)
+        parent = f.get_parent()
+        if parent is not None:
+            parents.append(parent.get_uri())
+    _launch_nemo(parents or uris)
+
+
+def _show_properties(uri, startup_id=""):
+    try:
+        _file_manager1("ShowItemProperties", GLib.Variant("(ass)", ([uri], startup_id or "")))
+        return
+    except GLib.Error:
+        pass
+    parent = _to_file(uri).get_parent()
+    _launch_nemo([parent.get_uri()] if parent is not None else [uri])
+
+
+def _open(uri):
+    f = _to_file(uri)
+    info = f.query_info("standard::type", Gio.FileQueryInfoFlags.NONE, None)
+    if info.get_file_type() == Gio.FileType.DIRECTORY:
+        _show_folders([f.get_uri()])
+    else:
+        Gio.AppInfo.launch_default_for_uri(f.get_uri(), None)
+
+
+def _delete_recursive(f):
+    info = f.query_info("standard::type", Gio.FileQueryInfoFlags.NONE, None)
+    if info.get_file_type() == Gio.FileType.DIRECTORY:
+        children = f.enumerate_children(
+            "standard::name,standard::type", Gio.FileQueryInfoFlags.NONE, None
+        )
+        for child in children:
+            _delete_recursive(f.get_child(child.get_name()))
+    f.delete(None)
+
+
+def _emit_trash_changed(connection):
+    # Thunar espone org.xfce.Trash sullo stesso oggetto di org.xfce.FileManager
+    # (/org/xfce/FileManager): xfdesktop ascolta li'. Il percorso /org/xfce/Trash
+    # e' registrato anche per compatibilita' con i client piu' vecchi.
+    for path in (OBJECT_PATH, TRASH_PATH):
+        try:
+            connection.emit_signal(None, path, "org.xfce.Trash", "TrashChanged", None)
+        except GLib.Error:
+            pass
+
+
+def _prompt(title, label, initial):
+    if GTK is None:
+        raise ServiceError("GTK non disponibile: impossibile mostrare il dialogo")
+    dialog = GTK.Dialog(title, None, 0)
+    dialog.add_buttons("Annulla", GTK.ResponseType.CANCEL, "OK", GTK.ResponseType.OK)
+    dialog.set_default_response(GTK.ResponseType.OK)
+    entry = GTK.Entry()
+    entry.set_text(initial)
+    entry.set_activates_default(True)
+    dialog.get_content_area().add(entry)
+    dialog.show_all()
+    response = dialog.run()
+    text = entry.get_text().strip() if response == GTK.ResponseType.OK else ""
+    dialog.destroy()
+    return text
+
+
+def _confirm(title, message):
+    if GTK is None:
+        raise ServiceError("GTK non disponibile: impossibile chiedere conferma")
+    dialog = GTK.MessageDialog(
+        text=title,
+        message_type=GTK.MessageType.WARNING,
+        buttons=GTK.ButtonsType.YES_NO,
+    )
+    dialog.format_secondary_text(message)
+    dialog.set_modal(True)
+    response = dialog.run()
+    dialog.destroy()
+    return response == GTK.ResponseType.YES
+
+
+def _choose_application(uri, open_after):
+    if GTK is None:
+        raise ServiceError("GTK non disponibile: impossibile mostrare la scelta applicazione")
+    f = _to_file(uri)
+    try:
+        info = f.query_info("standard::content-type", Gio.FileQueryInfoFlags.NONE, None)
+        content_type = info.get_content_type() or "application/octet-stream"
+    except GLib.Error:
+        content_type = "application/octet-stream"
+    dialog = GTK.AppChooserDialog(content_type=content_type)
+    dialog.set_heading("Apri con")
+    dialog.set_modal(True)
+    response = dialog.run()
+    app = dialog.get_app_info()
+    dialog.destroy()
+    if response == GTK.ResponseType.OK and app is not None and open_after:
+        app.launch_uris([f.get_uri()], None)
+
+
+def _first_free_name(parent, base):
+    """Find an unused name in parent, appending a counter."""
+    candidate = base
+    index = 1
+    while parent.get_child(candidate).query_exists(None):
+        candidate = "%s (%d)" % (base, index)
+        index += 1
+        if index > 10000:
+            raise ServiceError("nessun nome libero in %s" % parent.get_uri())
+    return candidate
+
+
+def _copy_file(source, target):
+    info = source.query_info("standard::type", Gio.FileQueryInfoFlags.NONE, None)
+    if info.get_file_type() == Gio.FileType.DIRECTORY:
+        target.make_directory(None)
+        children = source.enumerate_children(
+            "standard::name,standard::type", Gio.FileQueryInfoFlags.NONE, None
+        )
+        for child in children:
+            _copy_file(source.get_child(child.get_name()),
+                       target.get_child(child.get_name()))
+    else:
+        source.copy(target, Gio.FileCopyFlags.NONE, None, None)
+
+
+class FileManagerService:
+    def __init__(self):
+        self.connection = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+        node = Gio.DBusNodeInfo.new_for_xml(XML)
+        fm_info = node.lookup_interface("org.xfce.FileManager")
+        trash_info = node.lookup_interface("org.xfce.Trash")
+        self.connection.register_object(
+            OBJECT_PATH, fm_info, self._method_call, None, None
+        )
+        self.connection.register_object(
+            OBJECT_PATH, trash_info, self._method_call, None, None
+        )
+        self.connection.register_object(
+            TRASH_PATH, trash_info, self._method_call, None, None
+        )
+        Gio.bus_own_name_on_connection(
+            self.connection, BUS_NAME, Gio.BusNameOwnerFlags.NONE, None, None
+        )
+        self.trash_monitor = None
+        self._monitor_trash()
+
+    def _monitor_trash(self):
+        try:
+            monitor = Gio.File.new_for_uri("trash:///").monitor_directory(
+                Gio.FileMonitorFlags.NONE, None
+            )
+            monitor.connect("changed", lambda *_: _emit_trash_changed(self.connection))
+            # Il monitor deve restare referenziato: senza, il wrapper Python
+            # rilascia l'oggetto e TrashChanged non arriva piu' a xfdesktop.
+            self.trash_monitor = monitor
+        except GLib.Error:
+            self.trash_monitor = None
+
+    def _method_call(self, connection, sender, object_path, interface_name,
+                     method_name, parameters, invocation):
+        try:
+            args = parameters.unpack()
+            if interface_name == "org.xfce.FileManager":
+                result = self._file_manager(method_name, args)
+            elif interface_name == "org.xfce.Trash":
+                result = self._trash(method_name, args)
+            else:
+                raise ServiceError("interfaccia non gestita: %s" % interface_name)
+            if result is None:
+                invocation.return_value(None)
+            else:
+                invocation.return_value(result)
+        except ServiceError as exc:
+            invocation.return_dbus_error("org.xfce.FileManager.Error", str(exc))
+        except GLib.Error as exc:
+            invocation.return_dbus_error("org.xfce.FileManager.Error", exc.message)
+        except Exception as exc:  # noqa: BLE001 - the D-Bus caller needs a reply
+            invocation.return_dbus_error("org.xfce.FileManager.Error", str(exc))
+
+    def _file_manager(self, method, args):
+        if method == "DisplayFolder":
+            uri, _display, startup_id = args
+            _show_folders([uri], startup_id)
+        elif method == "DisplayFolderAndSelect":
+            uri, filename, _display, startup_id = args
+            folder = _to_file(uri)
+            _show_items([folder.get_child(filename).get_uri()], startup_id)
+        elif method == "DisplayFileProperties":
+            uri, _display, startup_id = args
+            _show_properties(uri, startup_id)
+        elif method == "Launch":
+            uri, _display, _startup_id = args
+            _open(uri)
+        elif method == "LaunchFiles":
+            cwd, filenames, _display, _startup_id = args
+            for name in filenames:
+                _open(_to_file(name, cwd).get_uri())
+        elif method == "UnlinkFiles":
+            cwd, filenames, _display, _startup_id = args
+            names = [os.path.basename(name) for name in filenames]
+            if not _confirm(
+                "Elimina definitivamente",
+                "Verranno eliminati senza passare dal cestino:\n%s"
+                % "\n".join(names),
+            ):
+                return None
+            for name in filenames:
+                _delete_recursive(_to_file(name, cwd))
+            _emit_trash_changed(self.connection)
+        elif method == "RenameFile":
+            filename, _display, _startup_id = args
+            f = _to_file(filename)
+            old = f.get_basename()
+            new = _prompt("Rinomina", "Nuovo nome", old)
+            if new and new != old:
+                f.set_display_name(new, None)
+        elif method == "Execute":
+            cwd, uri, files, _display, _startup_id = args
+            f = _to_file(uri, cwd)
+            path = f.get_path()
+            if path is None:
+                raise ServiceError("eseguibile non locale: %s" % uri)
+            argv = [path] + [_to_file(item, cwd).get_path() for item in files
+                             if _to_file(item, cwd).get_path()]
+            subprocess.Popen(argv, cwd=cwd or None, close_fds=True,
+                             start_new_session=True)
+        elif method == "CopyTo":
+            cwd, sources, targets, _display, _startup_id = args
+            if len(sources) != len(targets):
+                raise ServiceError("sorgenti e destinazioni non corrispondono")
+            for source, target in zip(sources, targets):
+                _copy_file(_to_file(source, cwd), _to_file(target, cwd))
+        elif method == "CopyInto":
+            cwd, sources, target, _display, _startup_id = args
+            target_f = _to_file(target, cwd)
+            for source in sources:
+                src = _to_file(source, cwd)
+                dest = target_f.get_child(src.get_basename())
+                if dest.query_exists(None):
+                    dest = target_f.get_child(_first_free_name(target_f, src.get_basename()))
+                _copy_file(src, dest)
+        elif method == "MoveInto":
+            cwd, sources, target, _display, _startup_id = args
+            target_f = _to_file(target, cwd)
+            for source in sources:
+                src = _to_file(source, cwd)
+                src.move(target_f.get_child(src.get_basename()),
+                         Gio.FileCopyFlags.NONE, None, None)
+        elif method == "LinkInto":
+            cwd, sources, target, _display, _startup_id = args
+            target_f = _to_file(target, cwd)
+            for source in sources:
+                src = _to_file(source, cwd)
+                src_path = src.get_path()
+                if src_path is None:
+                    raise ServiceError("collegamento non locale: %s" % source)
+                target_f.get_child(src.get_basename()).make_symbolic_link(
+                    src_path, None
+                )
+        elif method == "CreateFile":
+            parent, _content_type, _display, _startup_id = args
+            parent_f = _to_file(parent)
+            name = _first_free_name(parent_f, "Nuovo documento")
+            parent_f.get_child(name).create(Gio.FileCreateFlags.NONE, None)
+        elif method == "CreateFileFromTemplate":
+            parent, template, _display, _startup_id = args
+            parent_f = _to_file(parent)
+            template_f = _to_file(template)
+            name = _first_free_name(parent_f, template_f.get_basename())
+            _copy_file(template_f, parent_f.get_child(name))
+        elif method == "DisplayApplicationChooserDialog":
+            uri, open_after, _preselect, _display, _startup_id = args
+            _choose_application(uri, open_after)
+        elif method == "DisplayPreferencesDialog":
+            _display, _startup_id = args
+            # Nemo non espone una CLI per le preferenze: apriamo la sua finestra
+            # principale, dalla quale sono raggiungibili da Modifica > Preferenze.
+            _launch_nemo([])
+        else:
+            raise ServiceError("metodo sconosciuto: %s" % method)
+        return None
+
+    def _trash(self, method, args):
+        if method == "DisplayTrash":
+            _display, startup_id = args
+            _show_folders(["trash:///"], startup_id)
+        elif method == "MoveToTrash":
+            filenames, _display, _startup_id = args
+            for name in filenames:
+                _to_file(name).trash(None)
+            _emit_trash_changed(self.connection)
+        elif method == "EmptyTrash":
+            _display, _startup_id = args
+            if not _confirm(
+                "Svuota il cestino",
+                "Tutti i file nel cestino verranno eliminati definitivamente.",
+            ):
+                return None
+            trash = Gio.File.new_for_uri("trash:///")
+            children = trash.enumerate_children(
+                "standard::name,standard::type", Gio.FileQueryInfoFlags.NONE, None
+            )
+            for child in children:
+                _delete_recursive(trash.get_child(child.get_name()))
+            _emit_trash_changed(self.connection)
+        elif method == "QueryTrash":
+            try:
+                trash = Gio.File.new_for_uri("trash:///")
+                children = trash.enumerate_children(
+                    "standard::name,standard::type", Gio.FileQueryInfoFlags.NONE, None
+                )
+                for _child in children:
+                    return GLib.Variant("(b)", (True,))
+                return GLib.Variant("(b)", (False,))
+            except GLib.Error:
+                return GLib.Variant("(b)", (False,))
+        else:
+            raise ServiceError("metodo sconosciuto: %s" % method)
+        return None
+
+
+def main():
+    try:
+        service = FileManagerService()
+    except GLib.Error as exc:
+        print("nightos-filemanager-service: %s" % exc.message, file=sys.stderr)
+        return 1
+    GLib.MainLoop().run()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

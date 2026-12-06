@@ -14,7 +14,13 @@ CONFIG_DIR="$ROOTFS/tmp/nightos-config"
 if [ -r "$INPUTS/config/build.conf" ]; then
   . "$INPUTS/config/build.conf"
 fi
-NIGHTOS_VERSION="${NIGHTOS_VERSION:-1.0}"
+# La versione deve arrivare da config/build.conf (sorgente unica): un fallback
+# fisso qui produrrebbe immagini con metadati vecchi dopo un bump di release.
+NIGHTOS_VERSION="${NIGHTOS_VERSION:?manca NIGHTOS_VERSION in config/build.conf}"
+NIGHTOS_SOURCE_DATE="${NIGHTOS_SOURCE_DATE:-2026-12-05T00:00:00Z}"
+SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-1796428800}"
+LIBREWOLF_VERSION="${LIBREWOLF_VERSION:-161.0-1}"
+export NIGHTOS_SOURCE_DATE SOURCE_DATE_EPOCH LIBREWOLF_VERSION
 
 [ -d "$ROOTFS/etc" ] || { printf 'apply-config: rootfs assente (%s)\n' "$ROOTFS" >&2; exit 1; }
 [ -d "$INPUTS/config" ] || { printf 'apply-config: input assenti (%s)\n' "$INPUTS" >&2; exit 1; }
@@ -49,5 +55,6 @@ mount --make-rslave "$ROOTFS/dev" 2>/dev/null || true
 chroot "$ROOTFS" /usr/bin/env -i \
   PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
   HOME=/root TERM=dumb LC_ALL=C DEBIAN_FRONTEND=noninteractive \
-  NIGHTOS_VERSION="$NIGHTOS_VERSION" \
+  NIGHTOS_VERSION="$NIGHTOS_VERSION" NIGHTOS_SOURCE_DATE="$NIGHTOS_SOURCE_DATE" \
+  SOURCE_DATE_EPOCH="$SOURCE_DATE_EPOCH" LIBREWOLF_VERSION="$LIBREWOLF_VERSION" \
   /bin/bash /tmp/nightos-config/configure-rootfs.sh /tmp/nightos-config

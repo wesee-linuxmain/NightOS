@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# NightOS 1.0 - build riproducibile (base Debian 13 trixie)
+# NightOS - build riproducibile (base Debian 13 trixie); la versione viene
+# da config/build.conf.
 #   ./scripts/build.sh [prepare|rootfs|configure|initramfs|squashfs|image|iso|verify|all]
 #
 # Note tecniche:
@@ -13,9 +14,18 @@ set -Eeuo pipefail
 
 PROJECT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$PROJECT_DIR"
+# Build come root reale (senza user namespace): i proprietari dei pacchetti
+# possono essere applicati direttamente. La modalita' normale resta la user
+# namespace con il range subuid.
+export NIGHTOS_ROOT_BUILD="${NIGHTOS_ROOT_BUILD:-0}"
+if [ "$NIGHTOS_ROOT_BUILD" = 1 ] && [ "$(id -u)" != 0 ]; then
+  printf 'build: NIGHTOS_ROOT_BUILD=1 richiede root\n' >&2
+  exit 1
+fi
 # configurazione centrale: suite, mirror, area di lavoro, nomi degli artefatti
 . "$PROJECT_DIR/scripts/lib/config.sh"
 nightos_config_load || { printf 'build: configurazione centrale non valida\n' >&2; exit 1; }
+export SOURCE_DATE_EPOCH NIGHTOS_SOURCE_DATE LIBREWOLF_VERSION
 
 ROOTFS="$BUILD_ROOT/rootfs"
 INPUTS="$BUILD_ROOT/inputs"
@@ -75,8 +85,10 @@ stage_inputs() {
   cp -a "$PROJECT_DIR/config/grub/grub.cfg" "$INPUTS/config/grub/grub.cfg"
   cp -a "$PROJECT_DIR/config/grub/recovery.cfg" "$INPUTS/config/grub/recovery.cfg"
   cp -a "$PROJECT_DIR/config/initramfs/init" "$INPUTS/config/initramfs/init"
+  cp -a "$PROJECT_DIR/config/initramfs/shutdown" "$INPUTS/config/initramfs/shutdown"
   mkdir -p "$INPUTS/initramfs"
   cp -a "$PROJECT_DIR/config/initramfs/init" "$INPUTS/initramfs/init"
+  cp -a "$PROJECT_DIR/config/initramfs/shutdown" "$INPUTS/initramfs/shutdown"
   cp -a "$PROJECT_DIR/scripts/configure-rootfs.sh" "$INPUTS/configure-rootfs.sh"
   cp -a "$PROJECT_DIR/scripts/apply-config.sh" "$INPUTS/apply-config.sh"
   cp -a "$PROJECT_DIR/scripts/mk-initramfs.sh" "$INPUTS/mk-initramfs.sh"
@@ -101,7 +113,12 @@ phase_rootfs() {
   pkgs=$(sed 's/#.*//' "$PROJECT_DIR/config/system/packages.list" | grep -vE '^[[:space:]]*$' | tr -d ' ' | tr '\n' ',' | sed 's/,$//')
   IFS=',' read -r -a _comps <<< "$COMPONENTS"
   for c in "${_comps[@]}"; do comp_args+=("--components=$c"); done
-  mmdebstrap --mode=unshare --variant=minbase --architectures=amd64 \
+  # root reale: modalita' root, i maintainer script girano nel chroot e i
+  # proprietari dei pacchetti vengono applicati senza mappature subuid.
+  # utente normale: user namespace con il range subuid (comportamento storico).
+  local mode=unshare
+  [ "$(id -u)" = 0 ] && mode=root
+  mmdebstrap --mode="$mode" --variant=minbase --architectures=amd64 \
     "${comp_args[@]}" \
     --include="$pkgs" \
     --aptopt='APT::Install-Recommends "false";' \
@@ -116,6 +133,8 @@ phase_configure() {
   bash "$PROJECT_DIR/scripts/fix-ownership.sh" || die "proprietari del rootfs non normalizzabili"
   stage_inputs
   BUILD_ROOT="$BUILD_ROOT" NIGHTOS_VERSION="$NIGHTOS_VERSION" \
+    NIGHTOS_SOURCE_DATE="$NIGHTOS_SOURCE_DATE" SOURCE_DATE_EPOCH="$SOURCE_DATE_EPOCH" \
+    LIBREWOLF_VERSION="$LIBREWOLF_VERSION" \
     "$NS" bash "$INPUTS/apply-config.sh" 2>&1 | tee "$LOGDIR/configure.log"
   log "configurazione completata"
 }
@@ -134,14 +153,75 @@ phase_squashfs() {
   log "FASE squashfs"
   [ -d "$ROOTFS/etc" ] || die "rootfs assente"
   local out="$OUT/squashfs/nightos.squashfs"
+  local flat=0 owners="$BUILD_ROOT/rootfs-owners.tsv"
+  [ "$(stat -c %u "$ROOTFS" 2>/dev/null)" = "$(id -u)" ] && flat=1
+  # Rootfs piatto: se la mappa non c'e' ancora, si ricava dallo squashfs
+  # precedente (stessi percorsi, stessi proprietari dei pacchetti) prima di
+  # sovrascriverlo.
+  if [ "$flat" = 1 ] && [ ! -s "$owners" ] && [ -f "$out" ]; then
+    bash "$PROJECT_DIR/scripts/save-rootfs-owners.sh" "$out" "$owners" || true
+  fi
   wipe_path "$OUT/squashfs"
   "$NS" mkdir -p "$OUT/squashfs"
   # -no-exports: nessun NFS in NightOS, la tabella di export non serve e il
   # kernel non deve costruirla nel path di lookup (metadati piu' piccoli).
-  "$NS" mksquashfs "$ROOTFS" "$out" \
-    -comp zstd -Xcompression-level 19 -b 1M -noappend -no-exports \
-    -e proc sys dev run tmp var/tmp var/cache/apt var/lib/apt/lists var/log/journal 'boot/initrd.img-*' \
-    2>&1 | tee "$LOGDIR/squashfs.log" | grep -E 'Filesystem size|Compression|Number of files|Number of inodes' || true
+  # -repro-time fissa anche i timestamp degli inode; SOURCE_DATE_EPOCH viene
+  # rimosso per questa invocazione perche' mksquashfs rifiuta entrambi.
+  #
+  # Rootfs piatto (estratto dallo squashfs precedente o build root reale): i
+  # file appartengono tutti all'utente, quindi i proprietari originali dei
+  # pacchetti vengono applicati con le pseudo-definizioni.
+  if [ "$flat" = 1 ] && [ -s "$owners" ]; then
+    log "rootfs piatto: proprietari originali applicati con pseudo-definizioni"
+    python3 - "$ROOTFS" "$owners" "$OUT/squashfs/pseudo.txt" <<'PY'
+import fnmatch, os, subprocess, sys
+root, owners_path, out_path = sys.argv[1:4]
+owners = {}
+# Stessi percorsi esclusi da mksquashfs: una pseudo-definizione "m" su un
+# path escluso fa fallire la creazione dell'immagine.
+excluded_dirs = {"proc", "sys", "dev", "run", "tmp", "var/tmp",
+                 "var/cache/apt", "var/lib/apt/lists", "var/log/journal"}
+
+with open(owners_path, encoding="utf-8", errors="surrogateescape") as fh:
+    for line in fh:
+        p, u, g = line.rstrip("\n").split("\t")
+        owners[p] = (int(u), int(g))
+
+def quote(path):
+    if any(c.isspace() for c in path) or '"' in path or "\\" in path:
+        return '"' + path.replace("\\", "\\\\").replace('"', '\\"') + '"'
+    return path
+
+listing = subprocess.check_output(
+    ["find", root, "-mindepth", "1", "-printf", "%P\t%y\t%m\n"]
+)
+with open(out_path, "w", encoding="utf-8", errors="surrogateescape") as out:
+    for raw in listing.splitlines():
+        path, kind, mode = raw.decode("utf-8", "surrogateescape").split("\t")
+        if any(path == d or path.startswith(d + "/") for d in excluded_dirs):
+            continue
+        if fnmatch.fnmatch(path, "boot/initrd.img-*"):
+            continue
+        uid, gid = owners.get(path, (0, 0))
+        if uid > 65535 or gid > 65535:
+            uid = gid = 0
+        # "m" modifica i metadati di un elemento gia' presente: i dati del
+        # file restano quelli dell'albero, cambiano solo mode/uid/gid.
+        out.write("%s m %s %d %d\n" % (quote(path), mode, uid, gid))
+PY
+    env -u SOURCE_DATE_EPOCH mksquashfs "$ROOTFS" "$out" \
+      -comp zstd -Xcompression-level 19 -b 1M -noappend -no-exports \
+      -repro-time "$SOURCE_DATE_EPOCH" -pf "$OUT/squashfs/pseudo.txt" \
+      -force-uid 0 -force-gid 0 -pseudo-override \
+      -wildcards -e proc sys dev run tmp var/tmp var/cache/apt var/lib/apt/lists var/log/journal 'boot/initrd.img-*' \
+      2>&1 | tee "$LOGDIR/squashfs.log" | grep -E 'Filesystem size|Compression|Number of files|Number of inodes' || true
+  else
+    env -u SOURCE_DATE_EPOCH "$NS" mksquashfs "$ROOTFS" "$out" \
+      -comp zstd -Xcompression-level 19 -b 1M -noappend -no-exports \
+      -repro-time "$SOURCE_DATE_EPOCH" \
+      -wildcards -e proc sys dev run tmp var/tmp var/cache/apt var/lib/apt/lists var/log/journal 'boot/initrd.img-*' \
+      2>&1 | tee "$LOGDIR/squashfs.log" | grep -E 'Filesystem size|Compression|Number of files|Number of inodes' || true
+  fi
   [ -f "$out" ] || die "squashfs non creato"
   log "squashfs: $(du -h "$out" | cut -f1)"
   "$NS" bash -c "cd '$OUT/squashfs' && sha256sum nightos.squashfs > nightos.squashfs.sha256"

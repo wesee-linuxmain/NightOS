@@ -58,6 +58,7 @@ jobs:
         run: |
           set -euo pipefail
           ./scripts/build.sh prepare
+          ./scripts/build.sh rootfs
           ./scripts/build.sh configure
           ./scripts/build.sh initramfs
           ./scripts/build.sh squashfs
@@ -108,17 +109,41 @@ jobs:
             --key "$KEYDIR/update-signing-key.pem" \
             --out dist/release
 
+      - name: checksum e asset immagine
+        env:
+          NIGHTOS_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          (cd dist && sha256sum \
+            "NightOS-${NIGHTOS_VERSION}-x86_64.iso" \
+            "NightOS-${NIGHTOS_VERSION}.img" > "SHA256SUMS-${NIGHTOS_VERSION}")
+          # GitHub Release accetta meno di 2 GiB per singolo asset. L'immagine
+          # raw e' 8 GiB: viene pubblicata compressa, senza modificare dist/.
+          IMG="dist/NightOS-${NIGHTOS_VERSION}.img"
+          if [ "$(stat -c %s "$IMG")" -ge 2147483648 ]; then
+            gzip -1 -c "$IMG" > "dist/release/NightOS-${NIGHTOS_VERSION}.img.gz"
+            sha256sum "dist/release/NightOS-${NIGHTOS_VERSION}.img.gz" \
+              > "dist/release/NightOS-${NIGHTOS_VERSION}.img.gz.sha256"
+          fi
+
       - name: artefatti del job
         uses: actions/upload-artifact@v4
         with:
           name: nightos-${{ inputs.version }}
           if-no-files-found: error
           path: |
-            dist/NightOS-x86_64.iso
-            dist/NightOS.img
+            dist/NightOS-${{ inputs.version }}-x86_64.iso
+            dist/NightOS-${{ inputs.version }}.img
             dist/release/nightos-update.txt
             dist/release/nightos-update.txt.sig
             dist/release/nightos.squashfs
+            dist/release/vmlinuz
+            dist/release/initrd.img
+            dist/release/grub.cfg
+            dist/release/recovery.cfg
+            dist/release/BOOTX64.EFI
+            dist/release/core.img
+            dist/SHA256SUMS-${{ inputs.version }}
 
       - name: pubblicazione
         if: ${{ inputs.publish == 'true' }}
@@ -127,16 +152,44 @@ jobs:
           NIGHTOS_VERSION: ${{ inputs.version }}
         run: |
           set -euo pipefail
-          gh release create "v${NIGHTOS_VERSION}" \
-            "dist/NightOS-x86_64.iso#NightOS ${NIGHTOS_VERSION} ISO" \
-            "dist/NightOS.img#NightOS ${NIGHTOS_VERSION} immagine USB" \
-            "dist/release/nightos-update.txt#metadati firmati" \
-            "dist/release/nightos-update.txt.sig#firma Ed25519" \
-            "dist/release/nightos.squashfs#immagine di sistema" \
-            --title "NightOS ${NIGHTOS_VERSION}" \
-            --notes "NightOS ${NIGHTOS_VERSION}. Aggiornamento: sudo update nightos"
-          for want in nightos-update.txt nightos-update.txt.sig nightos.squashfs; do
+          IMG_ASSET="dist/NightOS-${NIGHTOS_VERSION}.img"
+          if [ -f "dist/release/NightOS-${NIGHTOS_VERSION}.img.gz" ]; then
+            IMG_ASSET="dist/release/NightOS-${NIGHTOS_VERSION}.img.gz"
+          fi
+          ARGS=(
+            "dist/NightOS-${NIGHTOS_VERSION}-x86_64.iso#NightOS ${NIGHTOS_VERSION} ISO"
+            "${IMG_ASSET}#NightOS ${NIGHTOS_VERSION} immagine USB"
+            "dist/SHA256SUMS-${NIGHTOS_VERSION}#checksum SHA-256"
+            "dist/release/nightos-update.txt#metadati firmati"
+            "dist/release/nightos-update.txt.sig#firma Ed25519"
+            "dist/release/nightos.squashfs#immagine di sistema"
+            "dist/release/vmlinuz#kernel"
+            "dist/release/initrd.img#initramfs"
+            "dist/release/grub.cfg#menu GRUB"
+            "dist/release/recovery.cfg#menu di recupero"
+            "dist/release/BOOTX64.EFI#bootloader UEFI"
+            "dist/release/core.img#bootloader BIOS"
+            "--title" "NightOS ${NIGHTOS_VERSION}"
+            "--notes-file" "docs/RELEASE-NOTES-${NIGHTOS_VERSION}.md"
+          )
+          if [ -f "dist/release/NightOS-${NIGHTOS_VERSION}.img.gz.sha256" ]; then
+            ARGS+=("dist/release/NightOS-${NIGHTOS_VERSION}.img.gz.sha256#checksum immagine compressa")
+          fi
+          gh release create "v${NIGHTOS_VERSION}" "${ARGS[@]}"
+          # Una release senza kernel, initramfs o menu GRUB non e' installabile
+          # come aggiornamento completo: la pubblicazione fallisce qui.
+          for want in nightos-update.txt nightos-update.txt.sig nightos.squashfs \
+                      vmlinuz initrd.img grub.cfg recovery.cfg BOOTX64.EFI core.img \
+                      "SHA256SUMS-${NIGHTOS_VERSION}"; do
             gh release view "v${NIGHTOS_VERSION}" --json assets \
               --jq '.assets[].name' | grep -qx "$want" \
               || { echo "asset mancante nella release: $want" >&2; exit 1; }
           done
+          if [ "$IMG_ASSET" = "dist/release/NightOS-${NIGHTOS_VERSION}.img.gz" ]; then
+            WANT_IMG="NightOS-${NIGHTOS_VERSION}.img.gz"
+          else
+            WANT_IMG="NightOS-${NIGHTOS_VERSION}.img"
+          fi
+          gh release view "v${NIGHTOS_VERSION}" --json assets \
+            --jq '.assets[].name' | grep -qx "$WANT_IMG" \
+            || { echo "asset immagine mancante: $WANT_IMG" >&2; exit 1; }

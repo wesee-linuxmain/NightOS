@@ -11,6 +11,7 @@ set -Eeuo pipefail
 KVER="${1:-$(uname -r)}"
 OUT="${2:-/var/tmp/initrd-$KVER.img}"
 INIT_SRC=/usr/share/nightos/initramfs/init
+SHUTDOWN_SRC=/usr/share/nightos/initramfs/shutdown
 MODDIR="/lib/modules/$KVER"
 
 . /usr/local/lib/nightos/common.sh
@@ -21,6 +22,7 @@ log() { printf '[initramfs] %s\n' "$*"; }
 [ "$(id -u)" -eq 0 ] || { echo "serve root" >&2; exit 1; }
 [ -d "$MODDIR" ] || die "kernel modules $KVER not found ($MODDIR)"
 [ -f "$INIT_SRC" ] || die "NightOS init script not found ($INIT_SRC)"
+[ -f "$SHUTDOWN_SRC" ] || die "NightOS shutdown script not found ($SHUTDOWN_SRC)"
 BB=$(command -v busybox) || die "$(n_ 'busybox not installed')"
 
 WORK=$(mktemp -d /var/tmp/nightos-initramfs.XXXXXX)
@@ -29,6 +31,7 @@ ROOT="$WORK/root"
 mkdir -p "$ROOT"/{bin,sbin,etc,proc,sys,dev,run,tmp,newroot,lib/modules}
 
 install -m 0755 "$INIT_SRC" "$ROOT/init"
+install -m 0755 "$SHUTDOWN_SRC" "$ROOT/shutdown"
 install -m 0755 "$BB" "$ROOT/bin/busybox"
 for a in sh mount umount switch_root mdev blkid cpio gzip sleep cat echo mkdir \
          ln ls rm mv dmesg poweroff reboot; do

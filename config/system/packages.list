@@ -1,4 +1,4 @@
-# NightOS 1.0 - elenco pacchetti del rootfs (configurazione minimale)
+# NightOS 1.3 - elenco pacchetti del rootfs (configurazione minimale)
 # Base: Debian 13 "trixie" amd64 (stable, 13.7). Installazione --no-install-recommends.
 # Ogni voce riporta accanto la propria motivazione; le applicazioni richieste
 # sono LibreWolf, Nemo, Konsole e la suite LibreOffice completa.
@@ -31,6 +31,7 @@ ca-certificates           # HTTPS per APT e per il repository del browser
 sudo                      # comandi NightOS e amministrazione senza login root
 nano                      # unico editor testuale di sistema
 less                      # lettura di log e file lunghi
+man-db                    # consultazione dei manuali installati
 
 # --- kernel, driver e firmware ---
 linux-image-amd64
@@ -66,10 +67,17 @@ xserver-xorg-video-all        # tutti i driver video liberi (Intel, AMD, NVIDIA 
 xserver-xorg-input-all        # tastiere, touchpad, mouse
 x11-xserver-utils             # xrandr, xrdb, xset: usati dalla sessione XFCE
 xkb-data                      # layout tastiera per X
+# Accelerazione video VA-API: senza i driver la decodifica video resta sulla
+# CPU (LibreWolf usa molta CPU su video e puo' risultare poco reattivo).
+mesa-va-drivers               # driver VA-API Mesa (Intel/AMD)
+intel-media-va-driver         # Intel Gen8+ (iHD)
+i965-va-driver                # Intel precedenti a Gen8 (i965)
+vainfo                        # diagnostica VA-API a runtime
 
 # --- ambiente desktop XFCE (solo componenti) ---
 xfce4-session                 # sessione, logout, salvataggio della sessione
-dbus-x11                      # dbus-launch: senza, xfce4-session termina subito
+dbus-x11                      # dbus-launch: fallback per sessioni X senza bus utente
+dbus-user-session             # bus di sessione systemd: dbus.service per PipeWire e /run/user/UID/bus
 xfwm4                         # window manager
 xfce4-panel                   # pannello
 xfce4-settings                # impostazioni di sistema (aspetto, display, tastiera)
@@ -83,6 +91,7 @@ xfce4-taskmanager             # monitor dei processi (unico, al posto di htop)
 adwaita-icon-theme            # icone di sistema per menu e applicazioni
 fonts-dejavu-core             # font di base per interfaccia e pagine web
 xdg-user-dirs                 # cartelle localizzate (Scaricati, Documenti, ...)
+gir1.2-gtk-3.0                # introspezione GTK3: dialoghi dello shim file manager
 
 # --- sessione grafica ---
 lightdm
@@ -121,7 +130,10 @@ hyphen-en-us                  # sillabazione inglese
 # --- montaggio dispositivi USB e privilegi ---
 udisks2                       # montaggio/smontaggio dischi da Nemo
 gvfs                          # volumi, cestino, reti locali per Nemo
+gvfs-backends                 # backend SMB/SFTP/network per Nemo
+openssh-client                # sftp:// usato dal backend SFTP di GVFS
 polkitd                       # autorizzazioni per udisks2, rete, energia
+mate-polkit                   # agente di autenticazione PolicyKit per la sessione XFCE
 pkexec                        # escalation con dialogo polkit (setuid, verificato da verify)
 libnotify-bin                 # notify-send: avvisi dello spazio esaurito nel pannello
 upower                        # stato batteria per xfce4-power-manager

@@ -18,9 +18,9 @@ uso: update nightos [--check] [--status]
   sudo update nightos --check    controlla soltanto se c'e' una nuova release
   sudo update nightos --status   mostra gli slot (attivo, confermato, versioni)
 
-NightOS si aggiorna per immagine di sistema: la nuova release viene scritta
-nello slot inattivo (A/B), verificata e attivata al riavvio. Se non parte, il
-sistema torna da solo allo slot precedente.
+L'aggiornamento e' completo: immagine di sistema, kernel, initramfs e menu di
+GRUB vengono scritti nello slot inattivo (A/B), verificati e attivati al
+riavvio. Se il nuovo sistema non parte, torna da solo allo slot precedente.
 EOF
 }
 

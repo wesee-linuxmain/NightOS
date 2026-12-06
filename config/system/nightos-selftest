@@ -200,19 +200,18 @@ else
     fail T13 ALTA "$(n_ 'free space in the writable layer')" "$(nf_ '%s MiB' "$((root_avail / 1024))")"
 fi
 
-# T14 - firewall nftables caricato. nft sta in /usr/sbin, che non e' sempre nel
-# PATH di un utente: si interroga tramite sudo (NOPASSWD), che usa secure_path.
-if out=$(sudo -n nft list table inet nightos 2>&1); then
-    case "$out" in
-        *"table inet nightos"*) pass T14 MEDIA "$(n_ 'nftables firewall loaded')" ;;
-        *) fail T14 MEDIA "$(n_ 'nftables firewall loaded')" "$(n_ 'unexpected response')" ;;
-    esac
+# T14 - firewall nftables caricato. Il test gira senza privilegi: verifica
+# l'unita' che applica le regole, non un comando nft che richiederebbe sudo.
+if command -v nft >/dev/null 2>&1 || [ -x /usr/sbin/nft ]; then
+    if systemctl is-enabled --quiet nightos-firewall 2>/dev/null && \
+       systemctl is-active --quiet nightos-firewall 2>/dev/null; then
+        pass T14 MEDIA "$(n_ 'nftables firewall loaded')"
+    else
+        fail T14 MEDIA "$(n_ 'nftables firewall loaded')" \
+            "$(n_ 'unit nightos-firewall not active')"
+    fi
 else
-    case "$out" in
-        *"not found"*|*"command not found"*) skip T14 MEDIA "$(n_ 'nftables firewall')" "$(n_ 'nft not installed')" ;;
-        *) fail T14 MEDIA "$(n_ 'nftables firewall loaded')" \
-               "$(n_ 'rules missing: sudo systemctl restart nightos-firewall')" ;;
-    esac
+    skip T14 MEDIA "$(n_ 'nftables firewall')" "$(n_ 'nft not installed')"
 fi
 
 printf "$(n_ '\n== Summary ==\n')"

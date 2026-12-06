@@ -23,6 +23,21 @@ COUNT_G="$(awk -F: -v u="$(id -un)" '$1==u{print $3}' /etc/subgid | head -1)"
 
 [ -d "$ROOTFS" ] || { echo "[fix-ownership] rootfs assente: $ROOTFS" >&2; exit 1; }
 
+# Rootfs piatto (root reale o albero dell'utente): i file sono gia' del
+# proprietario che li deve possedere nella namespace; i proprietari dei
+# pacchetti vengono applicati al momento della creazione del squashfs.
+if [ "$(stat -c %u "$ROOTFS" 2>/dev/null)" = "$(id -u)" ]; then
+  echo "[fix-ownership] rootfs piatto: nessuna correzione necessaria"
+  exit 0
+fi
+
+# Build come root reale: il rootfs e' gia' scritto con gli uid/gid definitivi,
+# non esiste alcuna mappatura subuid da normalizzare.
+if [ "${NIGHTOS_ROOT_BUILD:-0}" = 1 ] && [ "$(id -u)" = 0 ]; then
+  echo "[fix-ownership] build root: proprietari gia' definitivi"
+  exit 0
+fi
+
 if [ "$(id -u)" = 0 ] && [ "$BASE_U" != "0" ]; then
   # gia' dentro la namespace di correzione
   n=$(find "$ROOTFS" -xdev \( -uid 0 -o -gid 0 \) 2>/dev/null | wc -l)

@@ -8,7 +8,10 @@ PROJECT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 # configurazione centrale: nomi degli artefatti e aree di lavoro
 . "$PROJECT_DIR/scripts/lib/config.sh"
 nightos_config_load || { printf 'verify: configurazione centrale non valida\n' >&2; exit 1; }
-IMG="${IMG:-$(nightos_artifact_path image)}"
+# L'immagine da verificare e' quella APPENA COSTRUITA (build/out), non quella
+# rilasciata in dist/: controllare dist/ darebbe PASS su un artefatto vecchio
+# mentre la build corrente e' rotta. IMG=... per verificare un file preciso.
+IMG="${IMG:-$NIGHTOS_BUILD/out/$ARTIFACT_IMAGE_NAME}"
 # ROOTFS sovrascrivibile: utile per verificare un rootfs alternativo (per esempio
 # un albero estratto dal squashfs senza ricostruire tutto)
 ROOTFS="${ROOTFS:-$NIGHTOS_BUILD/rootfs}"
@@ -96,10 +99,60 @@ if [ -f "$ISOM" ]; then
   [ "$e" = "2" ] && ok "menu ISO: esattamente 2 voci" || ko "menu ISO: $e voci (attese 2)"
 fi
 EMB="$PROJECT_DIR/config/grub/embedded.cfg"
-if grep -qs 'NIGHTOS-SYS' "$EMB"; then
-  ok "embedded.cfg: ricerca del supporto per etichetta"
+if [ -f "$EMB" ]; then
+  if grep -qs 'configfile' "$EMB"; then ok "embedded.cfg: carica il menu con configfile"; else ko "embedded.cfg senza configfile"; fi
 else
-  ko "embedded.cfg senza ricerca per etichetta"
+  ko "embedded.cfg assente"
+fi
+# Il config incorporato in core.img e' eseguito da GRUB in modalita' sourcecode:
+# '#' e 'if' non esistono e il boot BIOS finirebbe nel prompt di soccorso.
+CORECFG="$PROJECT_DIR/config/grub/core.cfg"
+if [ -f "$CORECFG" ]; then
+  if grep -qE '^[[:space:]]*#|^[[:space:]]*(if|then|else|fi)([[:space:]]|$)' "$CORECFG"; then
+    ko "core.cfg con commenti o condizionali (core.img BIOS non li esegue)"
+  else
+    ok "core.cfg eseguibile in modalita' sourcecode (niente commenti/condizionali)"
+  fi
+  if grep -qsF 'configfile ($root)/boot/grub/grub.cfg' "$CORECFG"; then
+    ok "core.cfg: carica il menu dal supporto"
+  else
+    ko "core.cfg non carica /boot/grub/grub.cfg"
+  fi
+  if grep -qs 'config/grub/core.cfg' "$PROJECT_DIR/scripts/mk-image.sh"; then
+    ok "mk-image: core.img costruito con core.cfg"
+  else
+    ko "mk-image non usa core.cfg per core.img"
+  fi
+  # La release 1.2 incorporava embedded.cfg in core.img: file con commenti e
+  # 'if', quindi in modalita' sourcecode lo script si interrompe e GRUB resta
+  # al prompt 'grub>'. Il config del core BIOS non deve mai essere embedded.cfg.
+  if awk '/grub-mkimage -O i386-pc/{f=1} f{print} f&&/loadenv/{f=0}' "$PROJECT_DIR/scripts/mk-image.sh" | grep -qs 'embedded.cfg'; then
+    ko "mk-image incorpora embedded.cfg in core.img (avvio BIOS rotto, guasto 1.2)"
+  else
+    ok "mk-image: core.img non incorpora embedded.cfg (solo UEFI)"
+  fi
+  if grep -qs 'write-bios-boot.sh' "$PROJECT_DIR/scripts/mk-image.sh"; then
+    ok "mk-image: area di avvio BIOS scritta da write-bios-boot.sh (tabella preservata)"
+  else
+    ko "mk-image non usa write-bios-boot.sh: scrittura MBR duplicata"
+  fi
+  if [ -f "$PROJECT_DIR/scripts/write-bios-boot.sh" ] && [ -f "$PROJECT_DIR/scripts/repair-bios-boot.sh" ]; then
+    ok "script di scrittura/riparazione dell'area di avvio BIOS presenti"
+  else
+    ko "script write-bios-boot.sh o repair-bios-boot.sh assente"
+  fi
+  # Canarino prodotto dalla build: prova che -c e' stato applicato davvero.
+  if [ -f "$PROJECT_DIR/build/core.img" ] && [ -f "$PROJECT_DIR/build/core-nocfg.img" ]; then
+    if [ "$(stat -c %s "$PROJECT_DIR/build/core.img")" -gt "$(stat -c %s "$PROJECT_DIR/build/core-nocfg.img")" ]; then
+      ok "core.img contiene il bootstrap (piu' grande del core senza config)"
+    else
+      ko "core.img senza configurazione incorporata (bootstrap BIOS assente)"
+    fi
+  else
+    wa "canarino core-nocfg.img assente: ricostruire l'immagine"
+  fi
+else
+  ko "core.cfg assente (config incorporato in core.img)"
 fi
 
 hdr "Initramfs"
@@ -118,6 +171,11 @@ if [ -f "$INITRD" ]; then
   if grep -q 'ext4\.ko' "$ILIST"; then ok "modulo ext4 incluso"; else ko "modulo ext4 assente"; fi
   # isofs: senza il driver il supporto ottico (ISO) non e' montabile
   if grep -q 'isofs\.ko' "$ILIST"; then ok "modulo isofs incluso (avvio da ISO)"; else ko "modulo isofs assente: la ISO non sarebbe avviabile"; fi
+  # sr_mod/cdrom e il controller IDE: senza questi /dev/sr0 non esiste e
+  # l'init resta in attesa del supporto Live anche con la ISO inserita.
+  for m in sr_mod cdrom ata_piix; do
+    if grep -q "$m\.ko" "$ILIST"; then ok "modulo $m incluso (supporto ottico)"; else ko "modulo $m assente: la ISO non verrebbe trovata"; fi
+  done
   if grep -q 'xhci' "$ILIST"; then ok "modulo xHCI incluso"; else ko "modulo xHCI assente"; fi
   # input USB: senza hid-generic la tastiera USB non produce eventi, nemmeno
   # nella shell di recupero dell'initramfs (primo avvio: tastiera inutilizzabile)
@@ -156,6 +214,16 @@ if [ -f "$SQUASH" ]; then
   for d in usr/local/share/applications/librewolf.desktop usr/share/applications/nemo.desktop \
            usr/share/applications/org.kde.konsole.desktop; do
     if has_path "$d"; then ok "voce di menu ${d##*/}"; else ko "voce di menu ${d##*/} assente"; fi
+  done
+  # Nemo: i backend GVFS devono essere nell'immagine, altrimenti network:///,
+  # smb:// e sftp:// restano non supportati.
+  if grep -q '^Package: gvfs-backends$' "$ROOTFS/var/lib/dpkg/status" 2>/dev/null; then
+    ok "gvfs-backends installato nel rootfs"
+  else
+    ko "gvfs-backends assente: Nemo non puo' aprire network:///, smb:// o sftp://"
+  fi
+  for b in usr/libexec/gvfsd-network usr/libexec/gvfsd-smb usr/libexec/gvfsd-sftp; do
+    if has_path "$b"; then ok "backend GVFS ${b##*/} presente"; else ko "backend GVFS ${b##*/} assente"; fi
   done
   # suite office: motore e sei voci di menu dentro l'immagine squashfs
   if has_path usr/lib/libreoffice/program/soffice.bin; then
@@ -211,6 +279,25 @@ if [ -f "$SQUASH" ]; then
   na=$(ls "$ROOTFS/lib/firmware/amdgpu"/*.bin 2>/dev/null | wc -l)
   [ "${na:-0}" -ge 100 ] && ok "firmware AMDGPU ($na file)" || ko "firmware AMDGPU quasi assente ($na file)"
   rm -f "$SQLIST"
+  # Proprietari reali dentro l'immagine: unsquashfs -lln stampa uid/gid
+  # numerici. I controlli valgono sia per il rootfs subuid sia per quello
+  # piatto/root, dove i metadati sono applicati con pseudo-definizioni.
+  SQ_NUM=$(unsquashfs -lln "$SQUASH" 2>/dev/null || true)
+  LU=$(awk -F: '$1 == "lightdm" {print $3}' "$ROOTFS/etc/passwd" 2>/dev/null)
+  LG=$(awk -F: '$1 == "lightdm" {print $3}' "$ROOTFS/etc/group" 2>/dev/null)
+  if [ -n "$LU" ] && [ -n "$LG" ] && \
+     printf '%s\n' "$SQ_NUM" | awk -v want="$LU/$LG" '$2 == want && $6 == "squashfs-root/var/lib/lightdm" {f=1} END {exit !f}'; then
+    ok "squashfs: /var/lib/lightdm appartiene a lightdm ($LU/$LG)"
+  else
+    ko "squashfs: /var/lib/lightdm con proprietario errato"
+  fi
+  SG=$(awk -F: '$1 == "shadow" {print $3}' "$ROOTFS/etc/group" 2>/dev/null)
+  if [ -n "$SG" ] && \
+     printf '%s\n' "$SQ_NUM" | awk -v want="0/$SG" '$2 == want && $6 == "squashfs-root/etc/shadow" {f=1} END {exit !f}'; then
+    ok "squashfs: /etc/shadow appartiene al gruppo shadow (0/$SG)"
+  else
+    ko "squashfs: /etc/shadow con gruppo errato"
+  fi
 fi
 
 hdr "Rilevamento del supporto Live (init)"
@@ -314,9 +401,9 @@ if [ -f "$IMG" ]; then
     ko "partizione 3: FAT non limitata ($fs3_sec settori, attesi $want3_sec)"
   fi
   # contenuto: avvio e slot A nella prima partizione
-  for f in boot/vmlinuz boot/initrd.img boot/grub/grub.cfg EFI/BOOT/BOOTX64.EFI \
-           boot/kernel-version system/nightos.squashfs system/nightos.squashfs.sha256 \
-           system/slot-state; do
+  for f in boot/vmlinuz boot/initrd.img boot/grub/grub.cfg boot/grub/grubenv \
+           EFI/BOOT/BOOTX64.EFI boot/kernel-version system/nightos.squashfs \
+           system/nightos.squashfs.sha256 system/slot-state; do
     if mdir -b -i "$IMG@@$OFF1" "::/$f" >/dev/null 2>&1; then ok "sistema: /$f"; else ko "sistema: /$f mancante"; fi
   done
   IGRUB=$(mtype -i "$IMG@@$OFF1" ::/boot/grub/grub.cfg 2>/dev/null || true)
@@ -389,6 +476,13 @@ if [ -f "$ISO" ]; then
   case "$ISO_LIST" in *"/system/nightos.squashfs"*) ok "ISO: squashfs presente" ;; *) ko "ISO: squashfs assente" ;; esac
   case "$ISO_LIST" in *"/boot/grub/grub.cfg"*)    ok "ISO: grub.cfg presente" ;;  *) ko "ISO: grub.cfg assente" ;; esac
   case "$ISO_LIST" in *"/boot/grub/recovery.cfg"*) ok "ISO: recovery.cfg presente" ;; *) ko "ISO: recovery.cfg assente" ;; esac
+  # senza i moduli GRUB il BIOS si ferma in 'grub rescue' prima del kernel
+  for m in normal.mod search.mod linux.mod part_msdos.mod iso9660.mod fat.mod; do
+    case "$ISO_LIST" in
+      *"/boot/grub/i386-pc/$m"*) ok "ISO: modulo GRUB $m" ;;
+      *) ko "ISO: modulo GRUB $m assente (grub rescue)" ;;
+    esac
+  done
   TORITO=$(xorriso -indev "$ISO" -report_el_torito plain 2>/dev/null || true)
   case "$TORITO" in *[Bb][Ii][Oo][Ss]*) ok "ISO: avvio BIOS (El Torito)" ;; *) ko "ISO: manca l'avvio BIOS" ;; esac
   case "$TORITO" in *[Uu][Ee][Ff][Ii]*) ok "ISO: avvio UEFI" ;;              *) ko "ISO: manca l'avvio UEFI" ;; esac
@@ -688,6 +782,176 @@ if grep -qs 'state_validate' "$ROOTFS/usr/local/sbin/nightos-update-system" && \
 else
   ko "motore: validazione di stato/manifest incompleta"
 fi
+# Aggiornamento completo: kernel e initramfs finiscono nello slot inattivo
+# insieme all'immagine. Senza, la nuova radice girerebbe con il kernel vecchio e
+# il rollback non riporterebbe indietro la catena di avvio.
+if grep -qs 'install_boot_pair' "$ROOTFS/usr/local/sbin/nightos-update-system" && \
+   grep -qs 'vmlinuz.previous' "$ROOTFS/usr/local/sbin/nightos-update-system" && \
+   grep -qs 'initrd.img.previous' "$ROOTFS/usr/local/sbin/nightos-update-system"; then
+  ok "motore: kernel e initramfs installati nello slot (catena precedente conservata)"
+else
+  ko "motore: kernel e initramfs non installati nello slot"
+fi
+if grep -qs 'nightos-update 2' "$ROOTFS/usr/local/sbin/nightos-update-system" && \
+   grep -qs 'kernel_sha256' "$ROOTFS/usr/local/sbin/nightos-update-system" && \
+   grep -qs 'grub_sha256' "$ROOTFS/usr/local/sbin/nightos-update-system"; then
+  ok "motore: manifest 2 con kernel, initramfs e GRUB verificati con SHA-256"
+else
+  ko "motore: manifest senza i componenti di avvio"
+fi
+if grep -qs 'slot_mark_write' "$ROOTFS/usr/local/sbin/nightos-update-system" && \
+   grep -qs 'slot-b' "$ROOTFS/usr/local/sbin/nightos-update-system"; then
+  ok "motore: marcatore di avvio GRUB scritto insieme allo stato degli slot"
+else
+  ko "motore: marcatore di avvio GRUB non gestito"
+fi
+if grep -qs 'slot_mark_write' "$IINIT" && grep -qs 'slot-b' "$IINIT"; then
+  ok "init: marcatore di avvio allineato allo slot in ogni cambio di stato"
+else
+  ko "init: marcatore di avvio non allineato (GRUB potrebbe caricare il kernel sbagliato)"
+fi
+if grep -qs 'slot-b' "$PROJECT_DIR/config/grub/grub.cfg" && \
+   grep -qs 'vmlinuz.previous' "$PROJECT_DIR/config/grub/grub.cfg" && \
+   grep -qs 'kdir=/boot' "$PROJECT_DIR/config/grub/grub.cfg"; then
+  ok "menu GRUB: avvio della catena dello slot, voce precedente e supporti 1.0-1.2"
+else
+  ko "menu GRUB: selezione della catena di avvio dello slot assente"
+fi
+if grep -qs 'slot-b' "$PROJECT_DIR/config/grub/recovery.cfg"; then
+  ok "menu di recupero: usa la catena di avvio dello slot attivo"
+else
+  ko "menu di recupero: non segue lo slot (kernel sbagliato in avvio diagnostico)"
+fi
+
+# --- contatore di avvio in GRUB --------------------------------------------
+# Il rollback per kernel non avviabile esiste solo se GRUB conta i tentativi
+# prima di caricare il kernel: recordfail scritto in grubenv, decremento di
+# tries, scelta del fallback. Un menu senza questi comandi tornerebbe a
+# dipendere dall'initramfs, che non puo' nulla se il kernel non parte.
+if grep -qs 'load_env' "$MENU" && grep -qs 'save_env' "$MENU" && \
+   grep -qs 'recordfail' "$MENU" && grep -qs 'tries=' "$MENU" && \
+   grep -qs 'fallback' "$MENU"; then
+  ok "menu GRUB: contatore dei tentativi in grubenv (recordfail, tries, fallback)"
+else
+  ko "menu GRUB: contatore dei tentativi assente (rollback per kernel non avviabile impossibile)"
+fi
+if grep -qs 'nightos.slot=\$slot' "$MENU"; then
+  ok "menu GRUB: slot avviato passato al kernel (nightos.slot=)"
+else
+  ko "menu GRUB: lo slot avviato non arriva al kernel"
+fi
+if grep -qs 'if \[ -f ($esp)/boot/grub/grubenv \]' "$MENU"; then
+  ok "menu GRUB: supporti senza grubenv (1.x) ancora avviabili dal marcatore"
+else
+  ko "menu GRUB: nessun percorso per i supporti senza grubenv"
+fi
+if grep -qs 'grubenv' "$PROJECT_DIR/scripts/mk-image.sh" && \
+   grep -qs 'next=a' "$PROJECT_DIR/scripts/mk-image.sh"; then
+  ok "immagine: grubenv iniziale (next=a, fallback=a, tries=0)"
+else
+  ko "immagine: grubenv non creato"
+fi
+if [ -f "$PROJECT_DIR/config/system/nightos-grubenv" ]; then
+  ok "strumento nightos-grubenv presente"
+else
+  ko "strumento nightos-grubenv assente"
+fi
+# --- compatibilita' dei supporti 1.0/1.1/1.2 ------------------------------
+UPD="$ROOTFS/usr/local/sbin/nightos-update-system"
+if grep -qs 'layout_check' "$UPD" && grep -qs 'nightos-migrate-ab' "$UPD" && \
+   grep -qs 'legacy_boot_bootstrap' "$UPD"; then
+  ok "motore: controllo del layout e migrazione 1.1/1.2 prima delle scritture"
+else
+  ko "motore: layout dei supporti precedenti non riconosciuto"
+fi
+if grep -qs 'LEGACY_LAYOUT' "$UPD" && grep -qs 'install_boot_pair a' "$UPD"; then
+  ok "motore: sui supporti 1.1/1.2 anche lo slot A riceve la nuova catena di avvio"
+else
+  ko "motore: il ripiego su A userebbe la vecchia initramfs (nessun nightos.slot=)"
+fi
+if grep -qs 'grubenv_write' "$UPD" && grep -qs 'return 1' "$UPD"; then
+  ok "motore: scrive next/fallback/tries in grubenv prima del riavvio"
+else
+  ko "motore: grubenv non aggiornato all'attivazione"
+fi
+if grep -qs 'nightos.slot=' "$IINIT" && grep -qs 'grubenv_merge' "$IINIT"; then
+  ok "init: riallinea lo stato allo slot realmente avviato (e grubenv)"
+else
+  ko "init: nessun riallineamento allo slot avviato"
+fi
+if grep -qs 'nightos-grubenv set' "$ROOTFS/usr/local/sbin/nightos-slot-health"; then
+  ok "conferma dello slot: azzera recordfail/tries in grubenv"
+else
+  ko "conferma dello slot: grubenv non confermato"
+fi
+# --- layout console --------------------------------------------------------
+# /etc/vconsole.conf su Debian e' un symlink a /etc/default/keyboard: il layout
+# della console segue XKBLAYOUT (console-setup). Si controlla quello, non il
+# symlink, per non riscrivere la configurazione X.
+if grep -qs '^XKBLAYOUT="it,us"' "$ROOTFS/etc/default/keyboard" 2>/dev/null; then
+  ok "console e X: italiano predefinito, inglese selezionabile (it,us)"
+else
+  ko "console e X: layout predefinito non it,us"
+fi
+if grep -qs 'setupcon' "$ROOTFS/usr/local/sbin/nightos-keyboard"; then
+  ok "console: layout applicato da setupcon (console-setup)"
+else
+  wa "console: setupcon non usato da nightos-keyboard"
+fi
+if grep -qs '\-\-console' "$ROOTFS/usr/local/sbin/nightos-keyboard"; then
+  ok "tastiera: 'nightos-keyboard --console it|us' disponibile"
+else
+  ko "tastiera: cambio layout console non disponibile"
+fi
+if [ -x "$ROOTFS/usr/bin/setupcon" ] || [ -x "$ROOTFS/usr/sbin/setupcon" ]; then
+  ok "console: setupcon presente (console-setup)"
+else
+  wa "console: setupcon assente, il layout console dipende da loadkeys"
+fi
+if grep -qs 'boot/a/vmlinuz' "$PROJECT_DIR/scripts/mk-image.sh" && \
+   grep -qs 'boot/slot-a' "$PROJECT_DIR/scripts/mk-image.sh"; then
+  ok "immagine: catena di avvio dello slot A in /boot/a con marcatore"
+else
+  ko "immagine: catena di avvio dello slot A non in /boot/a"
+fi
+if grep -qs 'nightos-update 2' "$PROJECT_DIR/scripts/nightos-release.sh" && \
+   grep -qs 'kernel_sha256' "$PROJECT_DIR/scripts/nightos-release.sh" && \
+   grep -qs 'image_sha256' "$PROJECT_DIR/scripts/nightos-release.sh"; then
+  ok "release: manifest 2 completo (immagine, kernel, initramfs, GRUB)"
+else
+  ko "release: manifest senza i componenti di avvio"
+fi
+# Spazio e metadati: si contano tutti gli asset (immagine + catena di avvio) e
+# dopo l'installazione lo slot dichiara cosa contiene.
+if grep -qs 'missing_kb' "$ROOTFS/usr/local/sbin/nightos-update-system" && \
+   grep -qs 'MARGIN_KB' "$ROOTFS/usr/local/sbin/nightos-update-system"; then
+  ok "motore: spazio richiesto calcolato su tutti i componenti della release"
+else
+  ko "motore: spazio calcolato solo sull'immagine"
+fi
+if grep -qs 'richiede almeno' "$ROOTFS/usr/local/sbin/nightos-update-system" && \
+   grep -qs 'MEM_MB' "$ROOTFS/usr/local/sbin/nightos-update-system"; then
+  ok "motore: min_ram_mb della release applicato prima di installare"
+else
+  ko "motore: min_ram_mb ignorato"
+fi
+if grep -qs 'last-update' "$ROOTFS/usr/local/sbin/nightos-update-system" && \
+   grep -qs 'BUILD-INFO' "$ROOTFS/usr/local/sbin/nightos-update-system"; then
+  ok "motore: metadati aggiornati (BUILD-INFO dello slot, ultimo aggiornamento)"
+else
+  ko "motore: metadati non aggiornati dopo l'installazione"
+fi
+if grep -qs 'slot al prossimo avvio' "$ROOTFS/usr/local/sbin/nightos-update-system" && \
+   grep -qs 'slot_mark_read' "$ROOTFS/usr/local/sbin/nightos-update-system"; then
+  ok "motore: --status mostra lo slot del prossimo avvio, non solo quello in esecuzione"
+else
+  ko "motore: --status non distingue slot in esecuzione e prossimo avvio"
+fi
+if [ -x "$ROOTFS/usr/local/bin/nightos-version" ]; then
+  ok "nightos-version disponibile per l'utente (/usr/local/bin, senza sudo)"
+else
+  ko "nightos-version non raggiungibile senza sudo (PATH utente)"
+fi
 if grep -qs 'TRUSTED_PUB' "$PROJECT_DIR/scripts/nightos-release.sh" && \
    grep -qs 'pkeyutl -verify -pubin -inkey "$TRUSTED_PUB"' "$PROJECT_DIR/scripts/nightos-release.sh"; then
   ok "release: firma verificata con la chiave pubblica fidata (non con una derivata)"
@@ -826,7 +1090,7 @@ command -v nightos_error >/dev/null 2>&1 || nightos_error() { :; }
 
 usb_expand_test() {
   local img ro p1 p2 gap_before gap_after before after rc toolpath
-  img=$(mktemp -u /tmp/nightos-expand-XXXXXX.img)
+  img=$(mktemp /tmp/nightos-expand-XXXXXX.img)
   toolpath="/usr/sbin:/sbin:$PATH"
   truncate -s 160M "$img" || {
     ko "espansione: impossibile creare l'immagine di prova"
@@ -882,7 +1146,7 @@ usb_expand_test() {
   fi
   # Failure path su un'immagine NUOVA (quella sopra ha gia' residuo 0 e
   # uscirebbe subito dal ramo "occupa gia' tutta la chiavetta")
-  ro=$(mktemp -u /tmp/nightos-expand-ro-XXXXXX.img)
+  ro=$(mktemp /tmp/nightos-expand-ro-XXXXXX.img)
   if truncate -s 160M "$ro" 2>/dev/null \
      && PATH="$toolpath" parted -s "$ro" mklabel msdos \
           mkpart primary 1MiB 9MiB mkpart primary 9MiB 64MiB >/dev/null 2>&1; then
@@ -908,9 +1172,9 @@ usb_expand_test
 usb_adaptive_test() {
   local src tgt data prefix start bcount rc toolpath
   toolpath="$PROJECT_DIR/tools/root/usr/bin:/usr/sbin:/sbin:$PATH"
-  src=$(mktemp -u /tmp/nightos-adap-src-XXXXXX.img)
-  tgt=$(mktemp -u /tmp/nightos-adap-tgt-XXXXXX.img)
-  data=$(mktemp -u /tmp/nightos-adap-data-XXXXXX)
+  src=$(mktemp /tmp/nightos-adap-src-XXXXXX.img)
+  tgt=$(mktemp /tmp/nightos-adap-tgt-XXXXXX.img)
+  data=$(mktemp /tmp/nightos-adap-data-XXXXXX)
   printf 'contenuto di prova\n' > "$data"
   if ! truncate -s 64M "$src" 2>/dev/null \
      || ! PATH="$toolpath" parted -s "$src" mklabel msdos \
@@ -984,10 +1248,10 @@ usb_adaptive_test() {
 usb_small_target_test() {
   local src tgt broken data toolpath prefix end size_bytes start bcount expect rc
   toolpath="$PROJECT_DIR/tools/root/usr/bin:/usr/sbin:/sbin:$PATH"
-  src=$(mktemp -u /tmp/nightos-small-src-XXXXXX.img)
-  tgt=$(mktemp -u /tmp/nightos-small-tgt-XXXXXX.img)
-  broken=$(mktemp -u /tmp/nightos-small-broken-XXXXXX.img)
-  data=$(mktemp -u /tmp/nightos-small-data-XXXXXX)
+  src=$(mktemp /tmp/nightos-small-src-XXXXXX.img)
+  tgt=$(mktemp /tmp/nightos-small-tgt-XXXXXX.img)
+  broken=$(mktemp /tmp/nightos-small-broken-XXXXXX.img)
+  data=$(mktemp /tmp/nightos-small-data-XXXXXX)
   printf 'contenuto di prova\n' > "$data"
   # immagine di 128 MiB con la persistenza dichiarata fino a 120 MiB
   if ! truncate -s 128M "$src" 2>/dev/null \
@@ -1078,8 +1342,8 @@ usb_small_target_test() {
 usb_disk_id_test() {
   local src tgt toolpath prefix rc id_src id_tgt masked_src masked_tgt
   toolpath="$PROJECT_DIR/tools/root/usr/bin:/usr/sbin:/sbin:$PATH"
-  src=$(mktemp -u /tmp/nightos-diskid-src-XXXXXX.img)
-  tgt=$(mktemp -u /tmp/nightos-diskid-tgt-XXXXXX.img)
+  src=$(mktemp /tmp/nightos-diskid-src-XXXXXX.img)
+  tgt=$(mktemp /tmp/nightos-diskid-tgt-XXXXXX.img)
   legacy_mask() {
     local p="$1" n="$2"
     { head -c 446 "$p"; head -c 64 /dev/zero; tail -c +511 "$p" | head -c $(( n - 510 )); } \
@@ -1255,6 +1519,17 @@ if [ -e "$ROOTFS/etc/systemd/system/nightos-firewall.service" ] && \
 else
   ko "unita' systemd nightos-* mancanti"
 fi
+if [ ! -e "$ROOTFS/etc/systemd/system/timers.target.wants/man-db.timer" ]; then
+  ok "man-db.timer disabilitato (nessun lavoro periodico inutile sul Live)"
+else
+  ko "man-db.timer ancora abilitato: lavoro periodico inutile sull'overlay"
+fi
+if [ ! -e "$ROOTFS/etc/systemd/system/multi-user.target.wants/wpa_supplicant.service" ] && \
+   [ ! -e "$ROOTFS/etc/systemd/system/multi-user.target.wants/e2scrub_reap.service" ]; then
+  ok "unita' mascherate senza collegamenti di abilitazione residui"
+else
+  ko "collegamenti di abilitazione residui per unita' mascherate"
+fi
 
 hdr "Permessi dei binari di sistema"
 missing_bits=""
@@ -1281,6 +1556,17 @@ fi
 BASE_U=$(awk -F: -v u="$VERIFY_USER" '$1 == u {print $2}' /etc/subuid 2>/dev/null | head -1)
 BASE_G=$(awk -F: -v u="$VERIFY_USER" '$1 == u {print $2}' /etc/subgid 2>/dev/null | head -1)
 BASE_U=${BASE_U:-0}; BASE_G=${BASE_G:-0}
+# Un rootfs costruito come root reale ha i proprietari definitivi (uid 0 per
+# root, 104 per lightdm, ...): nessun offset subuid da applicare. Lo stesso vale
+# per un albero piatto estratto senza privilegi (tutti i file dell'utente).
+ROOTFS_UID=$(stat -c %u "$ROOTFS" 2>/dev/null || echo 100000)
+FLAT_ROOTFS=0
+if [ "$ROOTFS_UID" = 0 ] || [ "$ROOTFS_UID" = "$(id -u)" ]; then
+  BASE_U=0; BASE_G=0
+fi
+if [ "$ROOTFS_UID" = "$(id -u)" ] && [ "$(id -u)" != 0 ]; then
+  FLAT_ROOTFS=1
+fi
 tree_owner() {   # $1 percorso, $2 utente, $3 gruppo
   local u g
   u=$(awk -F: -v n="$2" '$1 == n {print $3}' "$ROOTFS/etc/passwd")
@@ -1289,7 +1575,11 @@ tree_owner() {   # $1 percorso, $2 utente, $3 gruppo
   [ "$(stat -c %u "$ROOTFS$1" 2>/dev/null)" = "$((BASE_U + u))" ] && \
   [ "$(stat -c %g "$ROOTFS$1" 2>/dev/null)" = "$((BASE_G + g))" ]
 }
-if tree_owner /var/lib/lightdm lightdm lightdm; then
+if [ "$FLAT_ROOTFS" = 1 ]; then
+  # albero estratto senza privilegi: i proprietari dei pacchetti sono
+  # applicati al momento della creazione del squashfs (verifica dedicata).
+  ok "rootfs piatto: proprietari applicati nel squashfs"
+elif tree_owner /var/lib/lightdm lightdm lightdm; then
   ok "/var/lib/lightdm appartiene a lightdm"
 else
   ko "/var/lib/lightdm con proprietario errato ($(stat -c %u:%g "$ROOTFS/var/lib/lightdm" 2>/dev/null))"
@@ -1318,10 +1608,24 @@ if grep -vE '^[[:space:]]*#' "$ROOTFS/etc/locale.gen" 2>/dev/null | grep -qs '^e
 else
   ko "locale mancanti: la scelta della lingua non sarebbe immediata"
 fi
-if grep -q '^XKBLAYOUT="us"' "$ROOTFS/etc/default/keyboard" 2>/dev/null; then
-  ok "tastiera predefinita coerente con l'inglese (us)"
+if grep -q '^XKBLAYOUT="it,us"' "$ROOTFS/etc/default/keyboard" 2>/dev/null && \
+   grep -q 'Option "XkbLayout" "it,us"' "$ROOTFS/etc/X11/xorg.conf.d/00-keyboard.conf" 2>/dev/null; then
+  ok "tastiera predefinita italiana (it,us) anche nel server X"
 else
-  ko "tastiera predefinita non allineata alla lingua predefinita"
+  ko "layout tastiera non configurato per it,us in /etc/default/keyboard e Xorg"
+fi
+if grep -qs 'kb=it,us' "$ROOTFS/usr/local/sbin/nightos-firstboot" && \
+   ! grep -qs 'kb=us,it' "$ROOTFS/usr/local/sbin/nightos-firstboot" && \
+   grep -qs 'kb_opts=grp:alt_shift_toggle' "$ROOTFS/usr/local/sbin/nightos-firstboot"; then
+  ok "primo avvio: tastiera italiana (it,us) e Alt+Shift in entrambe le lingue"
+else
+  ko "primo avvio: tastiera non italiana o senza commutazione Alt+Shift"
+fi
+if [ -x "$ROOTFS/usr/local/sbin/nightos-keyboard" ] && \
+   [ -L "$ROOTFS/etc/systemd/system/multi-user.target.wants/nightos-keyboard.service" ]; then
+  ok "migrazione tastiera attiva a ogni avvio (nightos-keyboard.service)"
+else
+  ko "nightos-keyboard.service non installato o non abilitato"
 fi
 if grep -qs 'Language / Lingua' "$ROOTFS/usr/local/sbin/nightos-firstboot" \
    && grep -qs '/var/lib/nightos/language' "$ROOTFS/usr/local/sbin/nightos-firstboot"; then
@@ -1718,16 +2022,33 @@ fi
 # privilegi), e il funzionamento reale nello scenario firstboot.
 SUDOERS="$ROOTFS/etc/sudoers.d/90-nightos"
 if [ "$(stat -c %a "$SUDOERS" 2>/dev/null)" = "440" ] && \
-   [ "$(stat -c %u "$SUDOERS" 2>/dev/null)" = "$BASE_U" ]; then
-  ok "sudoers.d/90-nightos 0440 di root"
+   { [ "$FLAT_ROOTFS" = 1 ] || [ "$(stat -c %u "$SUDOERS" 2>/dev/null)" = "$BASE_U" ]; } && \
+   { [ "$FLAT_ROOTFS" != 1 ] || \
+     printf '%s\n' "$SQ_NUM" | awk '$1 == "-r--r-----" && $2 == "0/0" && $6 == "squashfs-root/etc/sudoers.d/90-nightos" {f=1} END {exit !f}'; }; then
+  ok "sudoers.d/90-nightos 0440 di root (verificato nell'immagine)"
 else
   ko "sudoers.d/90-nightos con permessi o proprietario errati"
 fi
-if grep -qs '^%sudo ALL=(ALL:ALL) NOPASSWD: ALL' "$PROJECT_DIR/scripts/configure-rootfs.sh" && \
+if grep -qsE '^%sudo[[:space:]]+ALL=\(ALL:ALL\)[[:space:]]+ALL' "$ROOTFS/etc/sudoers" && \
+   ! grep -qs '^%sudo ALL=(ALL:ALL) ALL' "$SUDOERS" && \
+   ! grep -qs 'NOPASSWD' "$PROJECT_DIR/scripts/configure-rootfs.sh" && \
    ! grep -qsE '^nightos ALL=' "$PROJECT_DIR/scripts/configure-rootfs.sh"; then
-  ok "policy sudo per gruppo %sudo (non legata al nome dell'utente)"
+  ok "policy sudo unica per gruppo %sudo, con password (non legata al nome utente)"
 else
-  ko "policy sudo legata a un nome utente fisso"
+  ko "policy sudo duplicata/assente, NOPASSWD o legata a un nome utente fisso"
+fi
+ALSA_RULE="$ROOTFS/etc/udev/rules.d/90-alsa-restore.rules"
+if [ -f "$ALSA_RULE" ] && \
+   grep -qs '^LABEL="alsa_restore_std"$' "$ALSA_RULE" && \
+   [ "$(grep -c '^LABEL="alsa_restore_go"$' "$ALSA_RULE" 2>/dev/null)" -eq 1 ]; then
+  ok "regola udev ALSA corretta (alsa_restore_std presente, label go unica)"
+else
+  ko "regola udev ALSA non corretta: GOTO senza label o label duplicata"
+fi
+if ! grep -qs 'sudo -n' "$PROJECT_DIR/config/system/nightos-selftest"; then
+  ok "nightos-selftest non dipende da sudo senza password"
+else
+  ko "nightos-selftest usa ancora sudo -n"
 fi
 if ! awk -F: '$1 == "nopasswdlogin" && $4 != "" { found = 1 } END { exit !found }' \
      "$ROOTFS/etc/group"; then
@@ -1745,6 +2066,303 @@ if [ -f "$ROOTFS/etc/sudoers" ] && [ "$(stat -c %a "$ROOTFS/etc/sudoers")" = "44
   ok "/etc/sudoers 0440"
 else
   ko "/etc/sudoers con permessi errati"
+fi
+
+hdr "Desktop, autorizzazioni e accelerazione video"
+if [ -f "$ROOTFS/usr/lib/systemd/user/dbus.service" ] && \
+   [ -f "$ROOTFS/usr/lib/systemd/user/dbus.socket" ] && \
+   [ -L "$ROOTFS/usr/lib/systemd/user/sockets.target.wants/dbus.socket" ]; then
+  ok "dbus-user-session: bus di sessione systemd e socket attivabile"
+else
+  ko "dbus-user-session assente: PipeWire e i servizi utente non hanno dbus.service"
+fi
+if [ -f "$ROOTFS/usr/lib/systemd/user/pipewire.service" ] && \
+   grep -q '^Requires=.*dbus.service' "$ROOTFS/usr/lib/systemd/user/pipewire.service"; then
+  ok "pipewire.service richiede il bus utente dbus.service"
+else
+  ko "pipewire.service senza dipendenza dbus.service"
+fi
+if [ -x "$ROOTFS/usr/local/bin/nightos-filemanager-service" ] && \
+   grep -qx 'Exec=/usr/local/bin/nightos-filemanager-service' \
+     "$ROOTFS/usr/share/dbus-1/services/org.xfce.FileManager.service" 2>/dev/null; then
+  ok "org.xfce.FileManager attivato dallo shim NightOS (non da Thunar)"
+else
+  ko "servizio org.xfce.FileManager non puntato allo shim NightOS"
+fi
+if grep -q '/usr/bin/Thunar' \
+     "$ROOTFS/usr/share/dbus-1/services/org.xfce.FileManager.service" 2>/dev/null; then
+  ko "il servizio org.xfce.FileManager punta ancora a Thunar"
+else
+  ok "nessun riferimento a Thunar nel servizio file manager"
+fi
+if grep -qs 'AppChooserDialog' "$ROOTFS/usr/local/bin/nightos-filemanager-service" && \
+   grep -qs '_confirm' "$ROOTFS/usr/local/bin/nightos-filemanager-service" && \
+   ! grep -qs 'operazione non disponibile con Nemo' "$ROOTFS/usr/local/bin/nightos-filemanager-service"; then
+  ok "shim Nemo: scelta applicazione e conferme per operazioni distruttive"
+else
+  ko "shim Nemo incompleto: Apri con o conferme assenti"
+fi
+for s in org.xfce.Thunar.service org.xfce.Thunar.FileManager1.service; do
+  if [ -e "$ROOTFS/usr/share/dbus-1/services/$s" ]; then
+    ko "servizio Thunar ancora attivo: $s"
+  else
+    ok "servizio Thunar disattivato: $s"
+  fi
+done
+if [ -f "$ROOTFS/usr/share/dbus-1/services/org.freedesktop.FileManager1.service" ] && \
+   grep -qx 'Name=org.freedesktop.FileManager1' \
+     "$ROOTFS/usr/share/dbus-1/services/org.freedesktop.FileManager1.service" && \
+   grep -qx 'Exec=/usr/bin/nemo --no-default-window' \
+     "$ROOTFS/usr/share/dbus-1/services/org.freedesktop.FileManager1.service" && \
+   [ ! -e "$ROOTFS/usr/share/dbus-1/services/nemo.FileManager1.service" ]; then
+  ok "org.freedesktop.FileManager1 fornito da Nemo (file D-Bus dedicato)"
+else
+  ko "org.freedesktop.FileManager1 assente, duplicato o non puntato a Nemo"
+fi
+if [ ! -e "$ROOTFS/usr/share/dbus-1/services/org.xfce.Thunar.service.thunar" ] && \
+   [ ! -e "$ROOTFS/usr/share/dbus-1/services/org.xfce.Thunar.FileManager1.service.thunar" ]; then
+  ok "servizi Thunar spostati fuori dalla directory D-Bus attiva"
+else
+  ko "servizi Thunar ancora nella directory D-Bus attiva"
+fi
+if dpkg-query --root="$ROOTFS" -W -f='${Status}' mate-polkit 2>/dev/null | grep -q 'install ok installed' && \
+   [ -x "$ROOTFS/usr/libexec/polkit-mate-authentication-agent-1" ] && \
+   grep -q '^Exec=/usr/libexec/polkit-mate-authentication-agent-1' \
+     "$ROOTFS/etc/xdg/autostart/nightos-polkit-agent.desktop" 2>/dev/null; then
+  ok "agente PolicyKit installato e avviato nella sessione XFCE"
+else
+  ko "agente PolicyKit assente o non avviato (i volumi di sistema restano non autorizzati)"
+fi
+if dpkg-query --root="$ROOTFS" -W -f='${Status}' gir1.2-gtk-3.0 2>/dev/null | grep -q 'install ok installed' && \
+   [ -f "$ROOTFS/usr/lib/x86_64-linux-gnu/girepository-1.0/Gtk-3.0.typelib" ]; then
+  ok "introspezione GTK3 disponibile per i dialoghi dello shim"
+else
+  ko "gir1.2-gtk-3.0 assente: rinomina e conferme non disponibili"
+fi
+for p in mesa-va-drivers intel-media-va-driver i965-va-driver openssh-client man-db; do
+  case "$p" in
+    openssh-client) label="SFTP";;
+    man-db)         label="manuali";;
+    *)              label="VA-API";;
+  esac
+  if dpkg-query --root="$ROOTFS" -W -f='${Status}' "$p" 2>/dev/null | grep -q 'install ok installed'; then
+    ok "$label: $p installato"
+  else
+    ko "$label: $p mancante"
+  fi
+done
+if ! grep -qs 'no password\|senza password' "$ROOTFS/etc/motd"; then
+  ok "motd: sudo richiede la password (nessuna indicazione obsoleta)"
+else
+  ko "motd: indica ancora sudo senza password"
+fi
+if find "$ROOTFS/usr/lib/x86_64-linux-gnu/dri" -maxdepth 1 -name '*_drv_video.so' 2>/dev/null | grep -q .; then
+  ok "driver VA-API presenti in /usr/lib/x86_64-linux-gnu/dri"
+else
+  ko "nessun driver VA-API installato"
+fi
+if [ -f "$ROOTFS/usr/share/librewolf/defaults/pref/nightos-vaapi.js" ] && \
+   grep -q 'media.ffmpeg.vaapi.enabled", true' \
+     "$ROOTFS/usr/share/librewolf/defaults/pref/nightos-vaapi.js" 2>/dev/null; then
+  ok "LibreWolf: pref VA-API attiva"
+else
+  ko "LibreWolf: pref VA-API assente o non attiva"
+fi
+if [ -f "$ROOTFS/usr/share/nightos/initramfs/shutdown" ] && \
+   grep -q 'mount -t tmpfs -o mode=0755,size=16M tmpfs /newroot/run/initramfs' "$ROOTFS/usr/share/nightos/initramfs/init" 2>/dev/null && \
+   grep -q 'cat /bin/busybox > /newroot/run/initramfs/bin/busybox' "$ROOTFS/usr/share/nightos/initramfs/init" 2>/dev/null && \
+   grep -q 'cp /shutdown /newroot/run/initramfs/shutdown' "$ROOTFS/usr/share/nightos/initramfs/init" 2>/dev/null && \
+   grep -q 'mount -t devtmpfs devtmpfs /dev' "$ROOTFS/usr/share/nightos/initramfs/shutdown" 2>/dev/null && \
+   grep -q 'mount -t proc proc /proc' "$ROOTFS/usr/share/nightos/initramfs/shutdown" 2>/dev/null && \
+   grep -q 'if umount /oldroot' "$ROOTFS/usr/share/nightos/initramfs/shutdown" 2>/dev/null && \
+   grep -q 'sleep 2' "$ROOTFS/usr/share/nightos/initramfs/shutdown" 2>/dev/null; then
+  ok "exitrd: tmpfs, /dev e /proc, umount lazy e attesa di flush"
+else
+  ko "exitrd incompleto: tmpfs /run/initramfs, /dev, /proc o flush finale assente"
+fi
+if gzip -dc "$INITRD" 2>/dev/null | cpio -t 2>/dev/null | grep -E '(^|/)shutdown$' >/dev/null && \
+   gzip -dc "$INITRD" 2>/dev/null | cpio -t 2>/dev/null | grep -x 'bin/sh' >/dev/null; then
+  ok "initramfs generato: contiene /shutdown e /bin/sh"
+else
+  ko "initramfs generato senza /shutdown o /bin/sh"
+fi
+if grep -q '^nameserver' "$ROOTFS/etc/resolv.conf" 2>/dev/null; then
+  ko "resolv.conf contiene nameserver della rete di build"
+else
+  ok "resolv.conf senza DNS della rete di build"
+fi
+if grep -qs '^XKBOPTIONS="grp:alt_shift_toggle"' "$ROOTFS/etc/default/keyboard" 2>/dev/null && \
+   grep -qs 'grp:alt_shift_toggle' "$PROJECT_DIR/config/system/nightos-keyboard"; then
+  ok "tastiera: italiano predefinito e commutazione Alt+Shift"
+else
+  ko "tastiera: layout inglese non commutabile"
+fi
+
+ISO="$NIGHTOS_DIST/$ARTIFACT_ISO_NAME"
+if [ -f "$ISO" ] && command -v xorriso >/dev/null 2>&1; then
+  AREA=$(xorriso -indev "$ISO" -report_system_area plain 2>/dev/null || true)
+  ET=$(xorriso -indev "$ISO" -report_el_torito plain 2>/dev/null || true)
+  if printf '%s\n' "$AREA" | grep -qiE '(^|[[:space:]])(GPT|APM)([[:space:]]|$)'; then
+    ko "ISO con GPT/APM: il firmware mostrera' voci duplicate"
+  else
+    ok "ISO senza GPT/APM (una sola voce MBR)"
+  fi
+  printf '%s\n' "$AREA" | grep -q 'System area summary: MBR' \
+    && ok "ISO con MBR ibrido" || ko "ISO senza MBR ibrido"
+  printf '%s\n' "$ET" | grep -q 'BIOS' && ok "El Torito BIOS presente" || ko "El Torito BIOS assente"
+  printf '%s\n' "$ET" | grep -q 'UEFI' && ok "El Torito UEFI presente" || ko "El Torito UEFI assente"
+  EFI_TMP=$(mktemp -d)
+  if xorriso -osirrox on -indev "$ISO" -extract /efi.img "$EFI_TMP/efi.img" >/dev/null 2>&1 && \
+     mdir -b -i "$EFI_TMP/efi.img" ::/EFI/BOOT/BOOTX64.EFI >/dev/null 2>&1; then
+    ok "ISO UEFI: efi.img contiene EFI/BOOT/BOOTX64.EFI"
+  else
+    ko "ISO UEFI: efi.img senza BOOTX64.EFI (avvio in rescue)"
+  fi
+  rm -rf "$EFI_TMP"
+else
+  wa "ISO non presente o xorriso assente: struttura non verificata"
+fi
+
+hdr "Menu, applicazioni predefinite e cache di avvio"
+# Il menu principale non deve duplicare le utility del Gestore impostazioni.
+if grep -qs '<Category>X-XFCE-SettingsDialog</Category>' "$ROOTFS/etc/xdg/menus/xfce-applications.menu" 2>/dev/null; then
+  ok "menu principale: esclusione delle utility X-XFCE-SettingsDialog"
+else
+  ko "menu principale senza esclusione: utility duplicate nel menu"
+fi
+if grep -qs '<Category>X-XFCE-SettingsDialog</Category>' "$ROOTFS/etc/xdg/menus/xfce-settings-manager.menu" 2>/dev/null; then
+  ok "Gestore impostazioni: menu separato intatto"
+else
+  ko "Gestore impostazioni: menu separato alterato o assente"
+fi
+if grep -qs '<Filename>org.kde.konsole.desktop</Filename>' "$ROOTFS/etc/xdg/menus/xfce-applications.menu" && \
+   grep -qs '<Filename>nemo.desktop</Filename>' "$ROOTFS/etc/xdg/menus/xfce-applications.menu" && \
+   grep -qs '<Filename>librewolf.desktop</Filename>' "$ROOTFS/etc/xdg/menus/xfce-applications.menu"; then
+  ok "menu principale: Konsole, Nemo e LibreWolf avviati direttamente"
+else
+  ko "menu principale: launcher diretti mancanti"
+fi
+if grep -qx 'TerminalEmulator=debian-x-terminal-emulator' "$ROOTFS/etc/xdg/xfce4/helpers.rc" 2>/dev/null && \
+   grep -qx 'FileManager=nightos-nemo' "$ROOTFS/etc/xdg/xfce4/helpers.rc" 2>/dev/null && \
+   grep -qx 'WebBrowser=debian-sensible-browser' "$ROOTFS/etc/xdg/xfce4/helpers.rc" 2>/dev/null; then
+  ok "helper XFCE validi: Konsole, Nemo e LibreWolf"
+else
+  ko "helper XFCE non validi o non allineati alle applicazioni NightOS"
+fi
+if [ -f "$ROOTFS/usr/share/xfce4/helpers/nightos-nemo.desktop" ] && \
+   grep -qx 'X-XFCE-Category=FileManager' "$ROOTFS/usr/share/xfce4/helpers/nightos-nemo.desktop" && \
+   grep -qx 'X-XFCE-Binaries=nemo;' "$ROOTFS/usr/share/xfce4/helpers/nightos-nemo.desktop"; then
+  ok "helper Nemo installato e valido"
+else
+  ko "helper Nemo assente: il file manager aprirebbe un dialogo vuoto"
+fi
+if [ "$(readlink "$ROOTFS/etc/alternatives/x-terminal-emulator" 2>/dev/null)" = "/usr/bin/konsole" ] && \
+   [ "$(readlink "$ROOTFS/etc/alternatives/x-www-browser" 2>/dev/null)" = "/usr/bin/librewolf" ]; then
+  ok "alternative: x-terminal-emulator -> Konsole, x-www-browser -> LibreWolf"
+else
+  ko "alternative non allineati: gli helper aprirebbero applicazioni sbagliate"
+fi
+if grep -qs '^MailReader=thunderbird' "$ROOTFS/etc/xdg/xfce4/helpers.rc" 2>/dev/null; then
+  ko "helper XFCE punta ancora a Thunderbird assente"
+else
+  ok "nessun client mail installato o configurato"
+fi
+if [ -f "$ROOTFS/etc/xdg/xfce4/xfconf/xfce-perchannel-xml/xfce4-keyboard-shortcuts.xml" ] && \
+   ! grep -qs 'value="thunar"' "$ROOTFS/etc/xdg/xfce4/xfconf/xfce-perchannel-xml/xfce4-keyboard-shortcuts.xml" && \
+   grep -qs 'value="nemo"' "$ROOTFS/etc/xdg/xfce4/xfconf/xfce-perchannel-xml/xfce4-keyboard-shortcuts.xml"; then
+  ok "scorciatoie file manager: Super+E e Ctrl+Alt+F aprono Nemo"
+else
+  ko "scorciatoie file manager ancora puntate a Thunar assente"
+fi
+if ! grep -qsE 'xfce4-(appfinder|screenshooter)|value="orca"' \
+     "$ROOTFS/etc/xdg/xfce4/xfconf/xfce-perchannel-xml/xfce4-keyboard-shortcuts.xml"; then
+  ok "scorciatoie: nessun comando verso programmi non installati"
+else
+  ko "scorciatoie verso xfce4-appfinder/screenshooter/orca, non installati"
+fi
+if grep -qs '^inode/directory=nemo.desktop' "$ROOTFS/etc/xdg/mimeapps.list"; then
+  ok "associazione predefinita delle cartelle: Nemo"
+else
+  ko "inode/directory non associato a Nemo: apertura cartelle non deterministica"
+fi
+if dpkg-query --root="$ROOTFS" -W -f='${Status}' thunar-data 2>/dev/null | grep -q 'install ok installed' && \
+   dpkg-query --root="$ROOTFS" -W -f='${Depends}' libthunarx-3-0 2>/dev/null | grep -q thunar-data; then
+  ok "thunar-data mantenuto (dipendenza di libthunarx-3-0)"
+else
+  ko "thunar-data assente o non piu' dipendenza di libthunarx-3-0"
+fi
+if dpkg-query --root="$ROOTFS" -W -f='${Status}' cinnamon-l10n 2>/dev/null | grep -q 'install ok installed'; then
+  ok "cinnamon-l10n mantenuto (traduzioni Nemo)"
+else
+  wa "cinnamon-l10n assente: verificare le traduzioni di Nemo"
+fi
+# Konsole carica KF6/Qt e plugin: l'elenco caldo deve includerli, altrimenti su
+# una chiavetta USB il primo avvio resta lento.
+if grep -qs 'usr/lib/x86_64-linux-gnu/libKF6' "$ROOTFS/usr/share/nightos/prefetch.list" && \
+   grep -qs 'usr/lib/x86_64-linux-gnu/libQt6' "$ROOTFS/usr/share/nightos/prefetch.list"; then
+  ok "prefetch: librerie KF6/Qt di Konsole"
+else
+  ko "prefetch: librerie KF6/Qt di Konsole assenti (avvio a freddo lento)"
+fi
+if grep -qs 'usr/share/icons/Adwaita/icon-theme.cache' "$ROOTFS/usr/share/nightos/prefetch.list" && \
+   grep -qs 'usr/share/icons/hicolor/icon-theme.cache' "$ROOTFS/usr/share/nightos/prefetch.list"; then
+  ok "prefetch: cache delle icone"
+else
+  ko "prefetch: cache delle icone assente"
+fi
+if grep -qs 'var/cache/fontconfig/' "$ROOTFS/usr/share/nightos/prefetch.list"; then
+  ok "prefetch: cache dei font"
+else
+  ko "prefetch: cache dei font assente"
+fi
+
+hdr "Riproducibilità e integrazione"
+if grep -qs 'snapshot.debian.org/archive/debian/20261205T000000Z' "$PROJECT_DIR/config/build.conf" && \
+   grep -qs '^SOURCE_DATE_EPOCH=' "$PROJECT_DIR/config/build.conf" && \
+   grep -qs '^LIBREWOLF_VERSION=' "$PROJECT_DIR/config/build.conf"; then
+  ok "build: mirror Debian fissato, data e versione browser fissate"
+else
+  ko "build: sorgenti o versioni non fissate"
+fi
+if grep -qs 'cpio --null --reproducible' "$PROJECT_DIR/scripts/mk-initramfs.sh" && \
+   grep -qs -- '-repro-time' "$PROJECT_DIR/scripts/build.sh" && \
+   grep -qs -- '--modification-date' "$PROJECT_DIR/scripts/mk-iso.sh"; then
+  ok "build: initramfs, squashfs e ISO con timestamp fissati"
+else
+  ko "build: timestamp riproducibili incompleti"
+fi
+if grep -qs 'PERSIST_FS_UUID' "$PROJECT_DIR/scripts/mk-image.sh" && \
+   grep -qs 'FAT_SERIAL_A' "$PROJECT_DIR/scripts/mk-image.sh" && \
+   grep -qs 'FAT_SERIAL_EFI' "$PROJECT_DIR/scripts/mk-iso.sh"; then
+  ok "immagini: UUID e seriali FAT fissati"
+else
+  ko "immagini: UUID o seriali ancora casuali"
+fi
+case "$ARTIFACT_ISO_NAME" in
+  *"$NIGHTOS_VERSION"*) ok "artefatto ISO versionato: $ARTIFACT_ISO_NAME" ;;
+  *) ko "nome ISO non versionato: $ARTIFACT_ISO_NAME" ;;
+esac
+case "$ARTIFACT_IMAGE_NAME" in
+  *"$NIGHTOS_VERSION"*) ok "artefatto immagine versionato: $ARTIFACT_IMAGE_NAME" ;;
+  *) ko "nome immagine non versionato: $ARTIFACT_IMAGE_NAME" ;;
+esac
+if ! find "$PROJECT_DIR/config" -name '__pycache__' -o -name '*.pyc' 2>/dev/null | grep -q .; then
+  ok "sorgenti: nessun __pycache__ o .pyc"
+else
+  ko "sorgenti: __pycache__ o .pyc presenti"
+fi
+if grep -qs 'grub-mkstandalone' "$PROJECT_DIR/scripts/mk-iso.sh" && \
+   grep -qs 'serial' "$PROJECT_DIR/scripts/mk-image.sh" && \
+   grep -qs 'serial' "$PROJECT_DIR/scripts/mk-iso.sh"; then
+  ok "GRUB: ISO UEFI standalone e modulo serial incluso"
+else
+  ko "GRUB: ISO UEFI standalone o modulo serial assente"
+fi
+if grep -qs 'RATE_MBPS' "$PROJECT_DIR/config/system/nightos-prefetch" && \
+   grep -qs 'chunk=33554432' "$PROJECT_DIR/config/system/nightos-prefetch"; then
+  ok "prefetch: limite di rate anche sui componenti caldi"
+else
+  ko "prefetch: hot senza limite di rate"
 fi
 
 hdr "Riepilogo"

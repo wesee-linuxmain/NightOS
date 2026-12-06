@@ -59,6 +59,99 @@ The system lives in a compressed (squashfs) image on the stick and is mounted r
 
 Your data is not in that image: it lives on a separate ext4 partition (`NIGHTOS-PERSIST`) holding an overlay for system changes and `/home`. Nothing is copied into a RAM disk, and the internal disk is never touched. Two boot modes are available from the menu: load in RAM (default) or run from the USB stick; persistence is active in both.
 
+## Updates and rollback (A/B slots)
+
+The stick holds two independent system slots: **A** (the shipped system) and **B**
+(empty until the first update). An update never touches the running system: it
+is written to the inactive slot, verified, and activated at the next boot with
+three trial boots.
+
+- `sudo update nightos` — installs the latest NightOS **release** (system image,
+kernel, initramfs, GRUB menu and bootloader) into the inactive slot. The
+manifest is signed (Ed25519) and every file is checked by size and SHA-256; the
+current slot keeps running until the reboot. Add `--force` to reinstall the
+same version. `--check` only reports whether a newer release exists.
+- `sudo nightos-update` — updates the **Debian packages** of the running system
+(kernel, initramfs and boot entries included), like a normal Debian system; it
+is not the A/B release update.
+- `sudo nightos-update --rollback` — boots the previous kernel from the GRUB
+menu ("kernel precedente").
+- `nightos-version` — version and update status.
+
+Rollback is automatic. GRUB counts the attempts in `grubenv`: a boot that does
+not reach the desktop (panic, hang, power loss before the health service) is
+counted before the kernel is loaded, and after three attempts GRUB boots the
+fallback slot. The initramfs also checks that the image of the booted slot is a
+valid squashfs and, if it is not, switches to the other slot and realigns the
+state on disk (`slot-state` and `grubenv`). The `nightos-slot-health` service
+confirms the slot only after LightDM and the root filesystem are healthy; the
+confirmation clears the attempt counter.
+
+Media created by 1.0 (one system partition) cannot be updated A/B: the updater
+refuses and points to `sudo nightos-migrate-ab`. Media created by 1.1 and 1.2
+(three partitions, kernel in `/boot`) are upgraded in place: the first update
+also writes the `/boot/a` chain, so the fallback slot never boots with the old
+initramfs that ignored `nightos.slot=`. From 1.3 the layout is complete.
+
+Known limits: releases must be signed with the project key (no unsigned or
+third-party releases); downloads are full images (no delta updates); plain
+HTTP is accepted only with `NIGHTOS_UPDATE_INSECURE=1` for local tests. After a
+slot has been confirmed, the previous image remains in the other slot until
+the next update, so rolling back a confirmed release means booting the other
+slot from GRUB (or the "previous kernel" entry), not a button in the desktop.
+
+## Download
+
+The official release is published on GitHub:
+
+- Release page: [NightOS 1.3](https://github.com/wesee-linuxmain/NightOS/releases/tag/v1.3)
+- ISO: `NightOS-1.3-x86_64.iso` (BIOS and UEFI)
+- USB image: `NightOS-1.3.img.gz` (8 GiB image, compressed for the GitHub
+  2 GiB per-asset limit; decompress before writing)
+- Checksums: `SHA256SUMS-1.3` and `NightOS-1.3.img.gz.sha256`
+
+Always verify the downloaded files before writing them.
+
+## Install on USB
+
+Use a USB stick of at least 8 GB. The target is the whole device (for example
+`/dev/sdX`), never a partition such as `/dev/sdX1`; all data on it will be
+lost.
+
+```sh
+sha256sum -c SHA256SUMS-1.3
+gzip -t NightOS-1.3.img.gz
+sha256sum -c NightOS-1.3.img.gz.sha256
+gzip -dc NightOS-1.3.img.gz | sudo dd of=/dev/sdX bs=4M status=progress conv=fsync
+sync
+```
+
+The ISO can be written to a USB stick with the same `dd` method or used
+directly in a virtual machine. Do not copy the image as a file onto a
+filesystem: it must be written at block level.
+
+## First boot
+
+NightOS starts with the GRUB menu (BIOS Legacy or UEFI) and then the first-boot
+wizard. Choose the language, create the user account and password, and confirm
+the keyboard layout. The choices are stored on the persistent partition and
+survive reboots. The default session is XFCE with Nemo, Konsole and LibreWolf.
+
+## Recovery and troubleshooting
+
+The GRUB menu includes the previous boot entry and a recovery menu with
+filesystem checks, an emergency shell and a return to the main menu. A slot
+that fails three trial boots is replaced automatically by the fallback slot.
+For a BIOS 1.2 stick that stops at the GRUB prompt, use
+`sudo scripts/repair-bios-boot.sh --image /dev/sdX --yes`; the script preserves
+the partition table and repairs only the boot area. For update problems run
+`sudo update nightos --status`; the log is `/var/log/nightos-update.log`.
+
+## Development
+
+Build, test and repair instructions, the repository layout and the internals
+of the A/B updater are documented in [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md).
+
 ## Compatibility
 
 - **BIOS Legacy** and **UEFI** boot, from the same image (hybrid ISO).

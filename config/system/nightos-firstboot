@@ -10,6 +10,8 @@
 # and system messages. English is the default (pressing Enter keeps it) and the
 # choice is stored in /var/lib/nightos/language, which lives in the overlay:
 # on a persistent stick it survives reboots, so the question is asked once.
+# The keyboard starts as Italian in both cases (the requirement for an Italian
+# layout by default); Alt+Shift switches to English.
 #
 # The messages are compiled into this script in both languages: the wizard runs
 # before any session exists, so it cannot depend on a session locale.
@@ -79,10 +81,27 @@ choose_language() {
     say ""
 }
 
+write_xorg_keyboard() {
+    install -d -m 0755 /etc/X11/xorg.conf.d
+    cat > /etc/X11/xorg.conf.d/00-keyboard.conf <<EOF
+Section "InputClass"
+    Identifier "system-keyboard"
+    MatchIsKeyboard "on"
+    Option "XkbModel" "pc105"
+    Option "XkbLayout" "$1"
+    Option "XkbVariant" ""
+    Option "XkbOptions" "$2"
+EndSection
+EOF
+}
+
 apply_language() {
     local loc kb
-    if [ "$L" = it ]; then loc=it_IT.UTF-8; kb=it
-    else                   loc=en_US.UTF-8; kb=us; fi
+    # Layout italiano predefinito anche quando l'interfaccia e' in inglese:
+    # l'altro layout resta disponibile e commutabile con Alt+Shift.
+    if [ "$L" = it ]; then loc=it_IT.UTF-8; else loc=en_US.UTF-8; fi
+    kb=it,us
+    kb_opts=grp:alt_shift_toggle
 
     # locale di sistema: LANG per formati di data/ora e ordinamento, LC_ALL per
     # una coerenza totale dei messaggi e delle applicazioni.
@@ -97,9 +116,10 @@ apply_language() {
 XKBMODEL="pc105"
 XKBLAYOUT="$kb"
 XKBVARIANT=""
-XKBOPTIONS="grp:alt_shift_toggle"
+XKBOPTIONS="$kb_opts"
 BACKSPACE="guess"
 EOF
+    write_xorg_keyboard "$kb" "$kb_opts"
 
     # marcatore sul root della partizione persistente: il menu GRUB lo legge
     # per mostrare le voci nella stessa lingua (non c'e' sessione, li').
@@ -114,7 +134,10 @@ EOF
 # ---------------------------------------------------------------- gia' fatto
 if [ -f "$MARK" ]; then
     if [ -r "$LANG_FILE" ]; then
-        [ "$(sed -n '1s/[[:space:]]//g;p' "$LANG_FILE")" = it ] && L=it
+        case "$(sed -n '1s/[[:space:]]//g;p' "$LANG_FILE")" in
+            it) L=it ;;
+            en) L=en ;;
+        esac
     fi
     say "$(tf 'account already set up (user %s)' 'account gia'"'"' inizializzato (utente %s)' "$(cat "$MARK" 2>/dev/null)")"
     exit 0

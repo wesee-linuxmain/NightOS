@@ -8,6 +8,8 @@ nightos_config_load() {
   [ -r "$project/config/build.conf" ] || return 1
   # shellcheck disable=SC1091
   . "$project/config/build.conf" || return 1
+  export SOURCE_DATE_EPOCH NIGHTOS_SOURCE_DATE LIBREWOLF_VERSION
+  export PERSIST_FS_UUID FAT_SERIAL_A FAT_SERIAL_B FAT_SERIAL_EFI
 
   PROJECT_DIR="$project"
   NIGHTOS_DIST="$project/$DIST_DIR"

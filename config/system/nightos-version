@@ -21,7 +21,9 @@ REL=/etc/nightos-release
 h "NightOS"
 printf "$(n_ '  product version   : %s\n')" "${NIGHTOS_VERSION:-$(n_ 'unknown')}"
 printf "$(n_ '  base              : %s\n')" "${NIGHTOS_BASE:-$(n_ 'unknown')}"
-printf "$(n_ '  build date        : %s\n')" "${NIGHTOS_BUILD:-$(n_ 'unknown')}"
+# NIGHTOS_BUILD_DATE e' la data di build del prodotto; NIGHTOS_BUILD e' la
+# build del kernel e va mostrata come tale (prima la data mostrava il kernel).
+printf "$(n_ '  build date        : %s\n')" "${NIGHTOS_BUILD_DATE:-$(n_ 'unknown')}"
 if [ -r /etc/os-release ]; then
     printf "$(n_ '  distribution      : %s\n')" "$(sed -n 's/^PRETTY_NAME="\(.*\)"/\1/p' /etc/os-release)"
 fi
@@ -33,8 +35,16 @@ printf "$(n_ '  installed         : %s\n')" "${INST:-$(n_ 'none')}"
 if [ -n "${INST:-}" ] && [ "$INST" != "$(uname -r)" ]; then
     printf "$(n_ '  %snew kernel installed: reboot (or run nightos-update) to use it%s\n')" "$YELLOW" "$N"
 fi
-if [ -r /run/nightos/esp/boot/kernel-version ]; then
-    printf "$(n_ '  on the stick      : %s\n')" "$(cat /run/nightos/esp/boot/kernel-version)"
+# Kernel e initramfs stanno con lo slot che li usa: A in NIGHTOS-SYS:/boot/a,
+# B in NIGHTOS-B:/boot/b. Il marcatore /boot/slot-b e' la scelta di GRUB.
+KDIR=/run/nightos/medium/boot
+if [ -e /run/nightos/medium/boot/slot-b ] && [ -r /run/nightos/medium-b/boot/b/kernel-version ]; then
+    KDIR=/run/nightos/medium-b/boot/b
+elif [ -r /run/nightos/medium/boot/a/kernel-version ]; then
+    KDIR=/run/nightos/medium/boot/a
+fi
+if [ -r "$KDIR/kernel-version" ]; then
+    printf "$(n_ '  on the stick      : %s\n')" "$(cat "$KDIR/kernel-version")"
 elif [ -r /run/nightos/medium/system/BUILD-INFO.txt ]; then
     printf "$(n_ '  Live image        : %s\n')" "$(sed -n 's/^kernel: //p' /run/nightos/medium/system/BUILD-INFO.txt)"
 fi
@@ -42,6 +52,18 @@ fi
 h "$(n_ 'Boot')"
 printf "$(n_ '  mode              : %s\n')" "$(cat /run/nightos/boot-mode 2>/dev/null || echo "$(n_ 'unknown')")"
 printf "$(n_ '  device            : %s\n')" "$(cat /run/nightos/boot-device 2>/dev/null || echo "$(n_ 'unknown')")"
+# Stato A/B: quale slot e' avviato, quale ha superato i controlli e quello che
+# GRUB avviera' al prossimo riavvio (marcatore accanto a slot-state).
+SLOT_STATE=/run/nightos/medium/system/slot-state
+if [ -r "$SLOT_STATE" ]; then
+    s_active=$(sed -n 's/^active=//p' "$SLOT_STATE" | head -1)
+    s_good=$(sed -n 's/^known_good=//p' "$SLOT_STATE" | head -1)
+    s_trials=$(sed -n 's/^trials=//p' "$SLOT_STATE" | head -1)
+    printf "$(n_ '  slot              : %s (confermato: %s, tentativi: %s)\n')" \
+        "${s_active:-?}" "${s_good:-?}" "${s_trials:-?}"
+    if [ -e /run/nightos/medium/boot/slot-b ]; then s_next=b; else s_next=a; fi
+    printf "$(n_ '  next boot         : slot %s\n')" "$s_next"
+fi
 if [ -r /run/nightos/medium/system/BUILD-INFO.txt ]; then
     printf "$(n_ '  image build       : %s\n')" "$(sed -n 's/^build: //p' /run/nightos/medium/system/BUILD-INFO.txt)"
 fi
@@ -64,4 +86,4 @@ fi
 if [ -r /var/lib/nightos/last-check ]; then
     printf "$(n_ '  last check           : %s\n')" "$(cat /var/lib/nightos/last-check)"
 fi
-printf "$(n_ '  command              : sudo nightos-update  (--check to only verify)\n')"
+printf "$(n_ '  command              : sudo update nightos  (--check to only verify, --status for the slots)\n')"

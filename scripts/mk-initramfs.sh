@@ -5,6 +5,7 @@
 # Output: $BUILD_ROOT/out/initramfs/initrd.img
 set -Eeuo pipefail
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-1796428800}"
 
 BUILD_ROOT="${BUILD_ROOT:-/var/tmp/nightos-build}"
 ROOTFS="$BUILD_ROOT/rootfs"
@@ -18,6 +19,7 @@ die() { printf '\033[1;31m[initramfs] ERRORE:\033[0m %s\n' "$*" >&2; exit 1; }
 [ "$(id -u)" = 0 ] || die "deve girare nella user namespace (uid 0)"
 [ -d "$ROOTFS/lib/modules/$KVER" ] || die "moduli del kernel $KVER non trovati in $ROOTFS"
 [ -f "$INPUTS/initramfs/init" ] || die "script init non trovato in $INPUTS/initramfs/init"
+[ -f "$INPUTS/initramfs/shutdown" ] || die "script shutdown non trovato in $INPUTS/initramfs/shutdown"
 
 log "kernel: $KVER"
 mkdir -p "$BUILD_ROOT/out"
@@ -25,6 +27,7 @@ chmod 1777 "$BUILD_ROOT/out" 2>/dev/null || true
 rm -rf "$OUT" 2>/dev/null || true
 mkdir -p "$OUT/root"/{bin,sbin,etc,proc,sys,dev,run,tmp,newroot,lib/modules} || die "impossibile creare $OUT"
 install -m 0755 "$INPUTS/initramfs/init" "$OUT/root/init"
+install -m 0755 "$INPUTS/initramfs/shutdown" "$OUT/root/shutdown"
 ln -sf /bin/busybox "$OUT/root/sbin/insmod"
 ln -sf /bin/busybox "$OUT/root/sbin/mdev"
 ln -sf /bin/busybox "$OUT/root/sbin/blkid"
@@ -146,8 +149,15 @@ done
 : > "$OUT/root/etc/mdev.conf"
 ln -sf /proc/mounts "$OUT/root/etc/mtab"
 
+log "normalizzazione timestamp initramfs"
+# cpio conserva l'mtime dei file: senza questo passaggio l'initrd cambia a
+# ogni build anche a contenuto identico. -h copre anche i collegamenti.
+find "$OUT/root" -exec touch -h -d "@$SOURCE_DATE_EPOCH" {} + 2>/dev/null || true
+
 log "creazione archivio cpio"
-( cd "$OUT/root" && find . -print0 | cpio --null -o -H newc --quiet | gzip -9 ) > "$OUT/initrd.img"
+# sort -z rende deterministico l'ordine; gzip -n non scrive nome/data nel
+# header. Insieme ai timestamp fissi, due build producono lo stesso initrd.
+( cd "$OUT/root" && find . -print0 | LC_ALL=C sort -z | cpio --null --reproducible -o -H newc --quiet | gzip -9n ) > "$OUT/initrd.img"
 SIZE=$(stat -c %s "$OUT/initrd.img")
 log "initramfs creato: ${SIZE} byte ($((SIZE/1024/1024)) MiB)"
 gzip -t "$OUT/initrd.img" && log "gzip OK"
