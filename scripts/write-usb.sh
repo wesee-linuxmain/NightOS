@@ -6,15 +6,20 @@
 # mai una partizione, capacita' sufficiente).
 #
 #   scripts/write-usb.sh --device /dev/sdX [--artifact iso|image]
-#                        [--no-fill] [--full] [--assume-confirmed]
+#                        [--no-fill] [--no-persist] [--full] [--assume-confirmed]
 #
 # --artifact image (default): immagine A/B a 3 partizioni; la persistenza
 #   viene estesa a tutta la capacita' della chiavetta.
 #   Scrittura adattiva (predefinita): si copia solo l'area di sistema
 #   (MBR + NIGHTOS-SYS, ~1,1 GiB) e la persistenza viene creata ext4 alla
 #   dimensione reale del supporto; --full copia l'intera immagine (8 GiB).
-# --artifact iso: ISO ibrida scritta byte per byte; la chiavetta perde la
-#   partizione persistente (NIGHTOS-PERSIST).
+# --artifact iso: ISO ibrida scritta byte per byte. L'ISO non contiene la
+#   partizione persistente (un'immagine ISO9660 non puo' contenerne una), ma
+#   dopo la scrittura lo spazio libero rimasto sulla chiavetta viene usato per
+#   creare NIGHTOS-PERSIST: la chiavetta resta persistente. Le partizioni
+#   esistenti non vengono toccate: si scrive solo una voce libera della MBR e
+#   si formatta la nuova partizione. --no-persist lascia la chiavetta come
+#   semplice Live (modalita' temporanea).
 #
 # --assume-confirmed e' usato da scrittura.sh dopo che la conferma e' stata
 #   raccolta: non salta i controlli, solo la domanda.
@@ -31,12 +36,15 @@ ARTIFACT="image"
 ASSUME=0
 FILL="yes"
 FULL=0
+PERSIST="yes"
 
 usage() {
   cat <<EOF
-uso: $0 --device /dev/sdX [--artifact iso|image] [--no-fill] [--full] [--assume-confirmed]
+uso: $0 --device /dev/sdX [--artifact iso|image] [--no-fill] [--no-persist]
+          [--full] [--assume-confirmed]
 
-  --full   copia l'intera immagine invece della sola area di sistema
+  --full        copia l'intera immagine invece della sola area di sistema
+  --no-persist  con --artifact iso non crea NIGHTOS-PERSIST nello spazio libero
 EOF
 }
 
@@ -49,6 +57,7 @@ while [ $# -gt 0 ]; do
     --fill)             FILL="yes"; shift ;;
     --no-fill)          FILL="no"; shift ;;
     --full)             FULL=1; shift ;;
+    --no-persist|--no-persistenza) PERSIST="no"; shift ;;
     -h|--help)          usage; exit 0 ;;
     *) nightos_die "opzione sconosciuta: $1 (vedi --help)" ;;
   esac
@@ -113,6 +122,22 @@ fi
 
 nightos_step "verifica delle strutture di avvio"
 usb_verify_structure "$ARTIFACT" "$DEV" || nightos_die "strutture di avvio non verificate"
+
+# ISO scritta su chiavetta: la persistenza non e' dentro l'immagine ISO9660, si
+# crea nello spazio libero che resta sul supporto. Nessuna partizione esistente
+# viene modificata: si aggiunge una voce libera della tabella e si formatta solo
+# quella (vedi usb_create_persist in scripts/lib/usb.sh).
+PERSIST_PART=""
+if [ "$ARTIFACT" = "iso" ] && [ "$PERSIST" = "yes" ]; then
+  nightos_step "creazione della partizione persistente nello spazio libero"
+  if PERSIST_PART=$(usb_create_persist "$DEV" "${USB_PERSIST_MIN_MB:-1024}"); then
+    nightos_ok "persistenza creata: $PERSIST_PART (LABEL=NIGHTOS-PERSIST, ext4)"
+  else
+    PERSIST_PART=""
+    nightos_warn "persistenza non creata: la chiavetta avvia NightOS in modalita' temporanea"
+    nightos_warn "spazio libero insufficiente o tabella non gestibile (minimo ${USB_PERSIST_MIN_MB:-1024} MiB)"
+  fi
+fi
 # Controllo di sola lettura del filesystem di sistema: la copia e' gia' identica
 # byte per byte, serve solo a intercettare un'immagine con FAT incoerente
 # (era il controllo di scripts/usb-finish.sh, assorbito qui).
@@ -132,3 +157,13 @@ if [ "$EXPAND_FAILED" -eq 1 ]; then
   exit 1
 fi
 nightos_ok "supporto pronto: $DEV"
+case "$ARTIFACT" in
+  iso)
+    if [ -n "$PERSIST_PART" ]; then
+      nightos_ok "sistema portatile: ISO + dati persistenti su $PERSIST_PART"
+    else
+      nightos_warn "supporto Live: le modifiche non vengono salvate (nessuna NIGHTOS-PERSIST)"
+    fi ;;
+  image)
+    nightos_ok "sistema portatile: slot A/B + dati persistenti (NIGHTOS-PERSIST)" ;;
+esac

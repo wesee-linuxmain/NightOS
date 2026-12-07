@@ -196,6 +196,27 @@ if [ -f /usr/lib/udev/rules.d/90-alsa-restore.rules ]; then
   log "  override udev ALSA: seconda label alsa_restore_go -> alsa_restore_std"
 fi
 
+log "home di build rimossa: l'immagine parte senza account"
+# Alcuni strumenti eseguiti nel chroot usano $HOME dell'utente del host e
+# creano /home/<utente> nell'albero. Senza questa pulizia la directory finisce
+# nello squashfs: appartiene a uid 1000 (lo stesso uid del primo account creato
+# dall'utente) e contiene i file di un'altra persona. /home deve essere vuota e
+# di root, come in una Debian appena installata.
+if [ -d /home ]; then
+  find /home -mindepth 1 -maxdepth 1 -exec rm -rf {} + 2>/dev/null || true
+fi
+install -d -o root -g root -m 0755 /home
+# Nessun account utente nell'immagine: lo crea nightos-firstboot al primo avvio.
+# Un utente con una shell reale e uid >= 1000 renderebbe falsa quella premessa
+# (e il primo avvio adotterebbe quell'account invece di crearne uno nuovo).
+_shipped_users=$(awk -F: '$3 >= 1000 && $3 < 65534 && $7 !~ /(nologin|false|sync)$/ {print $1" ("$3")"}' /etc/passwd)
+if [ -n "$_shipped_users" ]; then
+  echo "ERRORE: l'immagine contiene account utente: $_shipped_users" >&2
+  echo "  l'account viene creato da nightos-firstboot al primo avvio" >&2
+  exit 1
+fi
+unset _shipped_users
+
 log "prima configurazione: l'account viene creato al primo avvio"
 # Nessun autologin e nessun utente precreato: al primo avvio il wizard gira
 # prima del display manager, poi si accede con la password scelta. Il wizard

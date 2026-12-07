@@ -84,8 +84,9 @@ counted before the kernel is loaded, and after three attempts GRUB boots the
 fallback slot. The initramfs also checks that the image of the booted slot is a
 valid squashfs and, if it is not, switches to the other slot and realigns the
 state on disk (`slot-state` and `grubenv`). The `nightos-slot-health` service
-confirms the slot only after LightDM and the root filesystem are healthy; the
-confirmation clears the attempt counter.
+confirms the slot only after the greeter (or an XFCE session) has really started
+and the root filesystem is healthy; the confirmation clears the attempt
+counter.
 
 Media created by 1.0 (one system partition) cannot be updated A/B: the updater
 refuses and points to `sudo nightos-migrate-ab`. Media created by 1.1 and 1.2
@@ -102,33 +103,88 @@ slot from GRUB (or the "previous kernel" entry), not a button in the desktop.
 
 ## Download
 
-The official release is published on GitHub:
+The published release is
+[NightOS 1.4](https://github.com/wesee-linuxmain/NightOS/releases/tag/v1.4)
+(`NightOS-1.4-x86_64.iso`, `NightOS-1.4.img.gz`, `SHA256SUMS-1.4`).
+Changes are listed in [`docs/RELEASE-NOTES-1.4.md`](docs/RELEASE-NOTES-1.4.md)
+and [`CHANGELOG.md`](CHANGELOG.md). Release 1.3 and its artifacts remain
+available for historical reference.
 
-- Release page: [NightOS 1.3](https://github.com/wesee-linuxmain/NightOS/releases/tag/v1.3)
-- ISO: `NightOS-1.3-x86_64.iso` (BIOS and UEFI)
-- USB image: `NightOS-1.3.img.gz` (8 GiB image, compressed for the GitHub
-  2 GiB per-asset limit; decompress before writing)
-- Checksums: `SHA256SUMS-1.3` and `NightOS-1.3.img.gz.sha256`
+The artifacts of the current source tree are built locally (see
+[`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md)) and are named after the version
+in `config/build.conf`: `NightOS-<version>.img` (USB image) and
+`NightOS-<version>-x86_64.iso` (hybrid ISO). The examples below use
+`<version>` for that value.
 
-Always verify the downloaded files before writing them.
+Always verify the artifacts before writing them.
 
 ## Install on USB
 
-Use a USB stick of at least 8 GB. The target is the whole device (for example
+The project ships two artifacts, and they are **not** interchangeable when it
+comes to saving data:
+
+| File | Contents | Persistence |
+| --- | --- | --- |
+| `NightOS-<version>.img` | complete portable system (8 GiB): `NIGHTOS-SYS`, `NIGHTOS-PERSIST`, `NIGHTOS-B` | **yes**, already present at the first boot |
+| `NightOS-<version>-x86_64.iso` | hybrid ISO for BIOS and UEFI (also usable with `-cdrom` in a virtual machine) | only when written with `scripts/write-usb.sh`, or after `sudo nightos-persist add` |
+
+An ISO9660 image cannot contain a partition. A hybrid ISO written with `dd`
+therefore boots NightOS but **runs in temporary mode**: the account, documents
+and settings live in RAM and are lost at shutdown, and the boot log shows
+`no persistent partition (LABEL=NIGHTOS-PERSIST)`. That is not a fault of the
+stick: it is what the ISO alone can provide.
+
+### Persistent USB stick (recommended)
+
+Use a stick of at least 8 GB. The target is the whole device (for example
 `/dev/sdX`), never a partition such as `/dev/sdX1`; all data on it will be
 lost.
 
 ```sh
-sha256sum -c SHA256SUMS-1.3
-gzip -t NightOS-1.3.img.gz
-sha256sum -c NightOS-1.3.img.gz.sha256
-gzip -dc NightOS-1.3.img.gz | sudo dd of=/dev/sdX bs=4M status=progress conv=fsync
+sha256sum -c SHA256SUMS-<version>
+gzip -t NightOS-<version>.img.gz
+gzip -dc NightOS-<version>.img.gz | sudo dd of=/dev/sdX bs=4M status=progress conv=fsync
 sync
 ```
 
-The ISO can be written to a USB stick with the same `dd` method or used
-directly in a virtual machine. Do not copy the image as a file onto a
-filesystem: it must be written at block level.
+The image contains the persistent partition already formatted
+(`LABEL=NIGHTOS-PERSIST`, ext4). The first boot finds it, and accounts,
+passwords, documents, downloads, desktop settings and installed programs are
+stored there and restored at the next boot. The same layout can be written with
+the project script, which also extends the persistence to the real capacity of
+the stick:
+
+```sh
+./scrittura.sh --write /dev/sdX
+```
+
+### ISO on a USB stick
+
+Written with the project script, the stick stays persistent: after copying
+the ISO, the free space left on the stick (at least 1 GiB) is used to create
+`NIGHTOS-PERSIST` and format it ext4. No existing partition is modified; only
+a free entry of the partition table is used.
+
+```sh
+sudo scripts/write-usb.sh --device /dev/sdX --artifact iso
+```
+
+Add `--no-persist` for a plain live stick.
+
+If the ISO was already written with `dd`, the persistence can be added later
+from the running system without rewriting anything:
+
+```sh
+sudo nightos-persist add
+```
+
+The command uses the free space after the last partition, asks for an explicit
+confirmation, and never deletes existing data. A reboot activates it. In a
+virtual machine the ISO runs in temporary mode, or uses a `NIGHTOS-PERSIST`
+partition present on another attached stick.
+
+Do not copy an image as a file onto a filesystem: it must be written at block
+level.
 
 ## First boot
 
@@ -147,10 +203,15 @@ For a BIOS 1.2 stick that stops at the GRUB prompt, use
 the partition table and repairs only the boot area. For update problems run
 `sudo update nightos --status`; the log is `/var/log/nightos-update.log`.
 
-## Development
+## Documentation
 
-Build, test and repair instructions, the repository layout and the internals
-of the A/B updater are documented in [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md).
+| Document | Contents |
+| --- | --- |
+| [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md) | architecture, repository layout, build phases, tests, BIOS repair, release process |
+| [`docs/RELEASE-NOTES-1.4.md`](docs/RELEASE-NOTES-1.4.md) | what changed in 1.4 |
+| [`CHANGELOG.md`](CHANGELOG.md) | changes of every published release |
+| [`SECURITY.md`](SECURITY.md) | security policy and guarantees enforced by the code |
+| [`CONTRIBUTING.md`](CONTRIBUTING.md) | how to report, change and verify a contribution |
 
 ## Compatibility
 
@@ -158,7 +219,8 @@ of the A/B updater are documented in [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md
 
 - x86\_64 hardware, 1.5 GB of RAM minimum (2 GB recommended), no dedicated GPU required (software rendering is supported).
 
-- USB stick: 2 GB for the ISO, 8 GB for the image with persistence.
+- USB stick: 8 GB with persistence (USB image, or ISO written with
+  `scripts/write-usb.sh`); a 2 GB stick is enough for a temporary live system.
 
 ## Desktop
 

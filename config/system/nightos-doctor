@@ -31,7 +31,6 @@ ok()   { printf '  %s%-7s%s %s\n' "${GREEN:-}" "$(n_ 'PASS')" "${N:-}" "$*"; PAS
 wa()   { printf '  %s%-7s%s %s\n' "${YELLOW:-}" "$(n_ 'WARNING')" "${N:-}" "$*"; WARN=$((WARN + 1)); }
 ko()   { printf '  %s%-7s%s %s\n' "${RED:-}" "$(n_ 'ERROR')" "${N:-}" "$*"; FAIL=$((FAIL + 1)); }
 hdr()  { printf '\n%s== %s ==%s\n' "${BLUE:-}" "$*" "${N:-}"; }
-have() { command -v "$1" >/dev/null 2>&1; }
 
 printf "$(n_ 'NightOS doctor - %s\n')" "$(date -Is)"
 printf 'host: %s - kernel %s\n' "$(uname -n)" "$(uname -r)"
@@ -155,7 +154,7 @@ fi
 # ---------------------------------------------------------------- firmware
 hdr "Firmware"
 fw_missing=""
-if have dmesg; then
+if nightos_have dmesg; then
     fw_missing=$(dmesg 2>/dev/null | grep -ci 'firmware.*\(failed\|not found\|missing\)' || true)
 fi
 if [ "${fw_missing:-0}" -gt 0 ]; then
@@ -176,10 +175,10 @@ if ip route show default 2>/dev/null | grep -q 'default'; then
 else
     wa "$(n_ 'default route missing')"
 fi
-if have nmcli; then
+if nightos_have nmcli; then
     nmcli -t -f RUNNING general 2>/dev/null | grep -q running && ok "$(n_ 'NetworkManager running')" || wa "$(n_ 'NetworkManager not running')"
 fi
-if have nft; then
+if nightos_have nft; then
     if nft list tables 2>/dev/null | grep -q nightos; then
         ok "firewall nftables caricato"
     else

@@ -38,8 +38,27 @@ fail() { note "slot $SLOT non confermato: $*"; exit 1; }
 # lightdm deve essere vivo e non in errore: is-active sarebbe ambiguo durante
 # l'avvio della sessione, il processo del display manager no.
 if [ -d /usr/share/xsessions ]; then
-    systemctl is-failed --quiet lightdm 2>/dev/null && fail "lightdm in errore"
-    pgrep -x lightdm >/dev/null 2>&1 || fail "lightdm non in esecuzione"
+    # La unit parte insieme a lightdm: il greeter compare qualche secondo
+    # dopo (Xorg, lettura dei temi), quindi si attende fino a 75 s. Il limite
+    # e' sotto il timeout predefinito di systemd per un avvio one-shot.
+    # pgrep -x confronta i primi 15 caratteri di comm: "lightdm-gtk-greeter"
+    # (19) non corrisponderebbe mai, per questo si usa la riga di comando.
+    desktop_ok=0
+    deadline=$((SECONDS + 75))
+    while :; do
+        systemctl is-failed --quiet lightdm 2>/dev/null && fail "lightdm in errore"
+        pgrep -x lightdm >/dev/null 2>&1 || fail "lightdm non in esecuzione"
+        if pgrep -f 'lightdm-gtk-greeter' >/dev/null 2>&1 || \
+           pgrep -x xfce4-session >/dev/null 2>&1; then
+            desktop_ok=1
+            break
+        fi
+        [ "$SECONDS" -lt "$deadline" ] || break
+        sleep 1
+    done
+    # lightdm vivo non basta: se il greeter o Xorg non partono il display
+    # manager resta in esecuzione (e riprova) mentre il desktop non si apre mai.
+    [ "$desktop_ok" -eq 1 ] || fail "desktop non avviato entro 75 s (greeter e sessione XFCE assenti)"
 fi
 # Lo slot avviato deve essere quello che l'initramfs ha montato come radice.
 if findmnt -no OPTIONS / 2>/dev/null | grep -q 'lowerdir='; then

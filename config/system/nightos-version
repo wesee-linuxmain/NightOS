@@ -12,13 +12,12 @@ for _lib in /usr/local/lib/nightos/common.sh "$(dirname "$0")/lib/nightos-common
 done
 [ -n "${NIGHTOS_PERSIST:-}" ] || { echo "$(n_ 'ERROR: nightos-common.sh library not found')" >&2; exit 1; }
 
-h() { printf '%s== %s ==%s\n' "$BLUE" "$*" "$N"; }
 
 REL=/etc/nightos-release
 # shellcheck disable=SC1091
 [ -f "$REL" ] && . "$REL"
 
-h "NightOS"
+nightos_section "NightOS"
 printf "$(n_ '  product version   : %s\n')" "${NIGHTOS_VERSION:-$(n_ 'unknown')}"
 printf "$(n_ '  base              : %s\n')" "${NIGHTOS_BASE:-$(n_ 'unknown')}"
 # NIGHTOS_BUILD_DATE e' la data di build del prodotto; NIGHTOS_BUILD e' la
@@ -28,7 +27,7 @@ if [ -r /etc/os-release ]; then
     printf "$(n_ '  distribution      : %s\n')" "$(sed -n 's/^PRETTY_NAME="\(.*\)"/\1/p' /etc/os-release)"
 fi
 
-h "$(n_ 'Kernel')"
+nightos_section "$(n_ 'Kernel')"
 printf "$(n_ '  running           : %s\n')" "$(uname -r)"
 INST=$(ls /lib/modules 2>/dev/null | sort -V | tail -1)
 printf "$(n_ '  installed         : %s\n')" "${INST:-$(n_ 'none')}"
@@ -49,7 +48,7 @@ elif [ -r /run/nightos/medium/system/BUILD-INFO.txt ]; then
     printf "$(n_ '  Live image        : %s\n')" "$(sed -n 's/^kernel: //p' /run/nightos/medium/system/BUILD-INFO.txt)"
 fi
 
-h "$(n_ 'Boot')"
+nightos_section "$(n_ 'Boot')"
 printf "$(n_ '  mode              : %s\n')" "$(cat /run/nightos/boot-mode 2>/dev/null || echo "$(n_ 'unknown')")"
 printf "$(n_ '  device            : %s\n')" "$(cat /run/nightos/boot-device 2>/dev/null || echo "$(n_ 'unknown')")"
 # Stato A/B: quale slot e' avviato, quale ha superato i controlli e quello che
@@ -68,7 +67,7 @@ if [ -r /run/nightos/medium/system/BUILD-INFO.txt ]; then
     printf "$(n_ '  image build       : %s\n')" "$(sed -n 's/^build: //p' /run/nightos/medium/system/BUILD-INFO.txt)"
 fi
 
-h "$(n_ 'Persistence')"
+nightos_section "$(n_ 'Persistence')"
 if nightos_persist_active; then
     printf '  %sattiva%s (%s, liberi %s)\n' "$GREEN" "$N" \
         "$(findmnt -no SOURCE "$NIGHTOS_PERSIST")" \
@@ -77,7 +76,7 @@ else
     printf "$(n_ '  %snot active%s (temporary mode)\n')" "$YELLOW" "$N"
 fi
 
-h "$(n_ 'Updates')"
+nightos_section "$(n_ 'Updates')"
 if [ -r /var/lib/nightos/last-update ]; then
     printf "$(n_ '  last update          : %s\n')" "$(cat /var/lib/nightos/last-update)"
 else

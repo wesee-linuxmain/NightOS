@@ -143,6 +143,13 @@ if [ -f "$MARK" ]; then
     exit 0
 fi
 
+# La password viene digitata sulla console e poi nella schermata di accesso:
+# il layout della console deve essere gia' quello di sistema. console-setup.service
+# e nightos-firstboot.service non hanno un ordine tra loro, quindi il wizard
+# applica il layout in modo esplicito prima di chiedere la password. Il layout X
+# e' lo stesso (/etc/default/keyboard), quindi i due caratteri coincidono sempre.
+command -v setupcon >/dev/null 2>&1 && setupcon --force >/dev/null 2>&1 || true
+
 # ---------------------------------------------------------------- wizard
 choose_language
 say "$(t '  NightOS - first setup' '  NightOS - prima configurazione')"
@@ -220,6 +227,39 @@ fi
 printf '%s:%s\n' "$USER_NAME" "$P1" | chpasswd \
     || { say "$(t '  ERROR: password not set.' '  ERRORE: password non impostata.')"; exit 1; }
 unset P1 P2
+
+# L'account deve poter autenticarsi davvero. Se shadow non contiene una
+# password utilizzabile, LightDM accetterebbe la richiesta e riporterebbe
+# l'utente alla schermata di accesso senza spiegazioni: si chiede di nuovo la
+# password invece di lasciare il sistema in quello stato.
+if [ "$(passwd -S "$USER_NAME" 2>/dev/null | awk '{print $2}')" != "P" ]; then
+    say "$(t '  The password was not accepted by the system: choose it again.' '  Password non accettata dal sistema: sceglierla di nuovo.')"
+    while :; do
+        ask "$(t 'Password: ' 'Password: ')"
+        stty -echo 2>/dev/null
+        read -r P1 || { stty echo 2>/dev/null; exit 1; }
+        stty echo 2>/dev/null
+        say ""
+        [ "${#P1}" -ge "$MINLEN" ] || continue
+        printf '%s:%s\n' "$USER_NAME" "$P1" | chpasswd || continue
+        [ "$(passwd -S "$USER_NAME" 2>/dev/null | awk '{print $2}')" = "P" ] && break
+    done
+    unset P1
+fi
+
+# La home deve appartenere all'account ed essere scrivibile. useradd -m non
+# cambia il proprietario di una directory che esiste gia' (residuo di una
+# persistenza precedente o dell'immagine): una home non scrivibile fa uscire
+# subito la sessione XFCE e LightDM torna alla schermata di login. E' l'unico
+# guasto noto con questo sintomo, quindi viene corretto qui, prima del desktop.
+HOME_DIR="/home/$USER_NAME"
+USER_UID=$(id -u "$USER_NAME" 2>/dev/null || echo 1000)
+[ -d "$HOME_DIR" ] || install -d -o "$USER_NAME" -g "$USER_NAME" -m 0700 "$HOME_DIR"
+if [ "$(stat -c %u "$HOME_DIR" 2>/dev/null)" != "$USER_UID" ]; then
+    say "$(tf '  Fixing the owner of %s' '  Correzione del proprietario di %s' "$HOME_DIR")"
+    chown -R "$USER_NAME:$USER_NAME" "$HOME_DIR" 2>/dev/null || true
+fi
+chmod 0700 "$HOME_DIR" 2>/dev/null || true
 
 # language of the account: system settings, desktop session and user folders
 apply_language

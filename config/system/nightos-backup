@@ -71,6 +71,11 @@ rm -f "$part"
 # Il nome dell'account lo sceglie l'utente al primo avvio: le esclusioni
 # usano un carattere jolly per la home, non un nome fisso (con 'home/nightos'
 # non escludevano nulla sul sistema reale).
+# tar esce 1 quando alcuni file cambiano mentre li legge ("file changed as we
+# read it"): su un sistema in uso e' normale e non rende l'archivio inutile.
+# Solo gli errori veri (exit >= 2) annullano il backup; l'integrita' viene poi
+# verificata rileggendo l'archivio.
+tar_rc=0
 tar --zstd -cpf "$part" \
     --exclude='backups' \
     --exclude='rebuild' \
@@ -78,8 +83,15 @@ tar --zstd -cpf "$part" \
     --exclude='home/*/.cache' \
     --exclude='home/*/.local/share/Trash' \
     --exclude='home/*/.librewolf/*/cache2' \
-    -C "$PERSIST" home overlay/upper \
-    || { rm -f "$part"; echo "$(n_ 'ERROR: tar failed: no valid backup created')" >&2; exit 1; }
+    -C "$PERSIST" home overlay/upper || tar_rc=$?
+if [ "$tar_rc" -ge 2 ]; then
+    rm -f "$part"
+    echo "$(nf_ 'ERROR: tar failed (code %s): no valid backup created' "$tar_rc")" >&2
+    exit 1
+fi
+if [ "$tar_rc" -eq 1 ]; then
+    echo "$(n_ 'WARNING: some files changed while being read: the backup contains them as read')" >&2
+fi
 
 [ -s "$part" ] || { rm -f "$part"; echo "$(n_ 'ERROR: empty archive')" >&2; exit 1; }
 

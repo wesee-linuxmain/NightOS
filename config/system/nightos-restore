@@ -59,7 +59,8 @@ nightos_persist_active || { echo "$(n_ 'ERROR: persistence not active: mount the
 
 if [ "$DRY" != yes ] && [ "$FORCE" != yes ] && \
    [ "$(cat /run/nightos/persist-mode 2>/dev/null)" = persistent ]; then
-    cat >&2 <<'EOF'
+    # heredoc senza quote: i messaggi tradotti devono essere espansi
+    cat >&2 <<EOF
 $(n_ 'ERROR: the system is using the persistent layer.')
   $(n_ 'Reboot choosing the no-persistence mode, mount the partition')
   $(n_ 'and run the command again. Otherwise use --force and reboot right after.')
@@ -80,31 +81,81 @@ else
 fi
 
 echo "$(n_ 'reading the file list...')"
-tar --zstd -tvf "$ARCH" > "$WORK/list.txt" 2>"$WORK/tar.err" \
+# LC_ALL=C: l'elenco viene analizzato (tipo, nome, destinazione dei collegamenti).
+# Con un locale tradotto tar scrive "collegamento a" al posto di "link to" e
+# l'analisi rifiuterebbe archivi validi che contengono hardlink.
+LC_ALL=C tar --zstd -tvf "$ARCH" > "$WORK/list.txt" 2>"$WORK/tar.err" \
     || { echo "$(n_ 'ERROR: archive unreadable (format or corruption):')" >&2; cat "$WORK/tar.err" >&2; exit 1; }
 
 # ------------------------------------------------------- elenco e validazione
 # Formato di tar -tv: <modo> <utente/gruppo> <dimensione> <data> <nome>
-awk '{ $1=$2=$3=$4=$5=""; sub(/^ +/, ""); print }' "$WORK/list.txt" > "$WORK/names.txt"
+awk '{ $1=$2=$3=$4=$5=""; sub(/^[ \t]+/, ""); print }' "$WORK/list.txt" > "$WORK/names.txt"
 
-bad=0
-while IFS= read -r entry; do
-    [ -n "$entry" ] || continue
-    case "/$entry/" in
-        *"/../"*) echo "  REJECTED (path with '..'): $entry" >&2; bad=1 ;;
-    esac
-    case "$entry" in
-        /*) echo "  RIFIUTATO (percorso assoluto): $entry" >&2; bad=1 ;;
-    esac
-done < "$WORK/names.txt"
+# validate_listing FILE
+#   Esamina l'elenco di 'tar -tvf' PRIMA dell'estrazione. Rifiuta: percorsi
+#   assoluti o con '..', voci fuori da home/ e overlay/upper/, dispositivi e
+#   pipe, collegamenti che portano fuori dall'albero e voci scritte attraverso
+#   un collegamento (attraversamento tramite symlink o hardlink). Stampa il
+#   motivo di ogni rifiuto e torna 1 se l'archivio non e' sicuro.
+validate_listing() {
+    local listing=$1 line mode name target parent resolved l bad=0
+    local -a links=()
+    [ -r "$listing" ] || return 1
+    while IFS= read -r line; do
+        [ -n "$line" ] || continue
+        mode=${line%% *}
+        name=$(printf '%s\n' "$line" | awk '{ $1=$2=$3=$4=$5=""; sub(/^[ \t]+/, ""); print }')
+        target=""
+        case "$mode" in
+            # tar -tv scrive "nome -> destinazione" per i symlink e
+            # "nome link to destinazione" per gli hardlink
+            l*) case "$name" in *' -> '*) target=${name##* -> }; name=${name% -> *} ;; esac ;;
+            h*) case "$name" in
+                    *' link to '*) target=${name##* link to }; name=${name% link to *} ;;
+                    *) target="?" ;;
+                esac ;;
+        esac
+        case "$name" in
+            ''|/*) printf '  %s\n' "$(nf_ 'REFUSED (invalid path): %s' "$name")" >&2; bad=1; continue ;;
+        esac
+        case "/$name/" in
+            *"/../"*) printf '  %s\n' "$(nf_ 'REFUSED (path with ..): %s' "$name")" >&2; bad=1; continue ;;
+        esac
+        case "$name" in
+            home|home/*|overlay|overlay/upper|overlay/upper/*) : ;;
+            *) printf '  %s\n' "$(nf_ 'REFUSED (outside home/ and overlay/upper/): %s' "$name")" >&2; bad=1; continue ;;
+        esac
+        case "$mode" in
+            b*|c*) printf '  %s\n' "$(nf_ 'REFUSED (block/character device): %s' "$name")" >&2; bad=1 ;;
+            p*)    printf '  %s\n' "$(nf_ 'REFUSED (pipe): %s' "$name")" >&2; bad=1 ;;
+            l*|h*)
+                case "$target" in
+                    ''|/*) printf '  %s\n' "$(nf_ 'REFUSED (link to an absolute path): %s -> %s' "$name" "$target")" >&2; bad=1 ;;
+                    *)
+                        # un collegamento relativo e' ammesso solo se resta
+                        # dentro l'albero ripristinato (risoluzione lessicale)
+                        case "$mode" in
+                            h*) resolved=$(realpath -m -- "/$target" 2>/dev/null || true) ;;
+                            *)  parent=$(dirname -- "$name")
+                                resolved=$(realpath -m -- "/$parent/$target" 2>/dev/null || true) ;;
+                        esac
+                        case "$resolved" in
+                            /home/*|/overlay/upper/*) links+=("$name") ;;
+                            *) printf '  %s\n' "$(nf_ 'REFUSED (link outside the archive): %s -> %s' "$name" "$target")" >&2; bad=1 ;;
+                        esac ;;
+                esac ;;
+        esac
+        for l in ${links[@]+"${links[@]}"}; do
+            case "$name" in
+                "$l"/*) printf '  %s\n' "$(nf_ 'REFUSED (entry written through a link): %s' "$name")" >&2; bad=1 ;;
+            esac
+        done
+    done < "$listing"
+    [ "$bad" -eq 0 ]
+}
 
-while IFS= read -r line; do
-    case "$line" in
-        b*|c*) echo "  $(nf_ 'REFUSED (block/character device): %s' "$line")" >&2; bad=1 ;;
-    esac
-done < "$WORK/list.txt"
-
-[ "$bad" -eq 0 ] || { echo "$(n_ 'ERROR: unsafe archive: restore cancelled')" >&2; exit 1; }
+validate_listing "$WORK/list.txt" \
+    || { echo "$(n_ 'ERROR: unsafe archive: restore cancelled')" >&2; exit 1; }
 
 files=$(wc -l < "$WORK/names.txt")
 bytes=$(awk '{ s += $3 } END { print s + 0 }' "$WORK/list.txt" 2>/dev/null || echo 0)

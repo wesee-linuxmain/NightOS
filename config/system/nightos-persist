@@ -1,6 +1,17 @@
 #!/bin/bash
 # nightos-persist - gestione della partizione persistente NightOS
-# NON formatta mai automaticamente: 'format' richiede conferma esplicita digitata.
+#
+#   nightos-persist                    stato della persistenza
+#   nightos-persist add                crea NIGHTOS-PERSIST nello spazio libero
+#                                      del supporto avviato (non distruttivo:
+#                                      non tocca le partizioni esistenti)
+#   nightos-persist init [dev]         crea overlay/ e home/ su ext4 esistente
+#   nightos-persist format /dev/sdXN   formatta una partizione (CANCELLA i dati)
+#
+# 'add' esiste per le chiavette scritte con la ISO: l'immagine ISO9660 non puo'
+# contenere una partizione, quindi la persistenza si crea dopo, nello spazio
+# che resta sul supporto. Non formatta mai automaticamente: 'format' e 'add'
+# richiedono conferma esplicita digitata.
 set -uo pipefail
 
 # percorsi, etichette e ricerche dei dispositivi (/usr/local/lib/nightos/common.sh)
@@ -9,7 +20,6 @@ for _lib in /usr/local/lib/nightos/common.sh "$(dirname "$0")/lib/nightos-common
 done
 [ -n "${NIGHTOS_LABEL_PERSIST:-}" ] || { echo "$(n_ 'ERROR: nightos-common.sh library not found')" >&2; exit 1; }
 
-h() { printf '%s== %s ==%s\n' "$BLUE" "$*" "$N"; }
 die() { printf '%sERRORE:%s %s\n' "$RED" "$N" "$*" >&2; exit 1; }
 
 LABEL=$NIGHTOS_LABEL_PERSIST
@@ -19,16 +29,20 @@ PERSIST_MNT=$NIGHTOS_PERSIST
 find_part() { nightos_persist_partition || true; }
 
 cmd_status() {
-  h "$(nf_ 'persistent partition (LABEL=%s)' "$LABEL")"
+  nightos_section "$(nf_ 'persistent partition (LABEL=%s)' "$LABEL")"
   dev=$(find_part)
   if [ -z "$dev" ]; then
     printf "$(n_ '  %snot found%s: the system is running in temporary mode.\n')" "$YELLOW" "$N"
-    echo  "$(n_ '  To create it: sudo nightos-persist format /dev/sdXN  (destructive operation)')"
+    echo  "$(n_ '  To create it in the free space of this stick: sudo nightos-persist add')"
+    echo  "$(n_ '  To format an existing partition:            sudo nightos-persist format /dev/sdXN')"
+    echo  "$(n_ '  The USB image of NightOS already contains it (write the image, not the ISO).')"
     return 1
   fi
   printf "$(n_ '  device: %s\n')" "$dev"
-  printf '  filesystem : %s\n' "$(blkid -o value -s TYPE "$dev" 2>/dev/null)"
-  printf '  UUID       : %s\n' "$(blkid -o value -s UUID "$dev" 2>/dev/null)"
+  # blkid -p legge il superblocco: la cache di blkid puo' non avere ancora la
+  # voce di una partizione creata di recente e mostrerebbe campi vuoti.
+  printf '  filesystem : %s\n' "$(blkid -p -o value -s TYPE "$dev" 2>/dev/null)"
+  printf '  UUID       : %s\n' "$(blkid -p -o value -s UUID "$dev" 2>/dev/null)"
   printf '  dimensione : %s\n' "$(blockdev --getsize64 "$dev" 2>/dev/null | awk '{printf "%.1f GiB\n", $1/1024/1024/1024}')"
   if mountpoint -q "$PERSIST_MNT"; then
     printf "$(n_ '  state      : %smounted%s on %s\n')" "$GREEN" "$N" "$PERSIST_MNT"
@@ -48,6 +62,101 @@ cmd_init() {
   mkdir -p "$PERSIST_MNT"/{overlay/upper,overlay/work,home,backup}
   chown -R 1000:1000 "$PERSIST_MNT/home"
   echo "struttura pronta su $PERSIST_MNT"
+}
+
+# ---------------------------------------------------------------- add
+# legge un campo di una voce della tabella MBR del disco
+mbr_u32() {   # DISCO VOCE OFFSET_DENTRO_LA_VOCE
+  od -An -tu4 -j $(( 446 + ($2 - 1) * 16 + $3 )) -N 4 "$1" 2>/dev/null | tr -d ' '
+}
+mbr_u8() {    # DISCO VOCE OFFSET_DENTRO_LA_VOCE
+  od -An -tu1 -j $(( 446 + ($2 - 1) * 16 + $3 )) -N 1 "$1" 2>/dev/null | tr -d ' '
+}
+
+cmd_add() {
+  local boot disk size last_end free_slot i t s z end start psize part ans
+  nightos_require_root "nightos-persist add"
+  if [ -n "$(find_part)" ]; then
+    echo "$(n_ 'persistence already present on this stick'): $(find_part)"
+    return 0
+  fi
+  boot=$(cat "$NIGHTOS_STATE/boot-device" 2>/dev/null || true)
+  [ -n "$boot" ] || boot=$(nightos_boot_partition || true)
+  [ -n "$boot" ] && [ -b "$boot" ] \
+    || die "$(n_ 'boot partition not found: boot NightOS from the stick before running this command')"
+  disk=$(nightos_parent_disk "$boot")
+  [ -b "$disk" ] || die "$(n_ 'cannot determine the whole disk of the stick')"
+  nightos_device_authorized "$disk" \
+    || die "$disk $(n_ 'is not a removable/USB device: operation refused')"
+  case "$disk" in /dev/nvme*|/dev/mmcblk*|/dev/md*|/dev/dm-*) die "$(n_ 'internal disk excluded'): $disk" ;; esac
+
+  # --- tabella MBR: nessuna voce viene modificata o cancellata ---
+  [ "$(od -An -tx1 -j 510 -N 2 "$disk" 2>/dev/null | tr -d ' ')" = "55aa" ] \
+    || die "$(n_ 'MBR signature missing: partition table not recognized')"
+  last_end=0; free_slot=0
+  for i in 1 2 3 4; do
+    t=$(mbr_u8 "$disk" "$i" 4); s=$(mbr_u32 "$disk" "$i" 8); z=$(mbr_u32 "$disk" "$i" 12)
+    [ "${t:-0}" = "238" ] && die "$(n_ 'the disk uses GPT: create the partition with parted, this command handles MBR media')"
+    # occupa spazio ogni voce con dimensione non nulla, anche con tipo 0
+    if [ "${z:-0}" -gt 0 ]; then
+      end=$(( (s + z) * 512 ))
+      [ "$end" -gt "$last_end" ] && last_end=$end
+    elif [ "${t:-0}" -eq 0 ] && [ "$free_slot" -eq 0 ]; then
+      free_slot=$i
+    fi
+  done
+  [ "$free_slot" -gt 0 ] \
+    || die "$(n_ 'no free entry in the partition table: use nightos-persist format /dev/sdXN')"
+  size=$(blockdev --getsize64 "$disk" 2>/dev/null || echo 0)
+  start=$(( ((last_end + 1048575) / 1048576) * 1048576 ))
+  [ "$start" -ge 1048576 ] || start=1048576
+  psize=$(( (size - start) / 512 * 512 ))
+  [ "$psize" -gt 0 ] || die "$(n_ 'no free space after the last partition')"
+  if [ "$psize" -lt 1073741824 ]; then
+    die "$(nf_ 'only %s MiB free: at least 1024 MiB are needed' $((psize / 1048576)))"
+  fi
+
+  nightos_section "$(n_ 'Creating the persistent partition')"
+  printf "$(n_ '  device      : %s\n')" "$disk"
+  printf "$(n_ '  free space  : %s MiB from offset %s MiB\n')" "$((psize / 1048576))" "$((start / 1048576))"
+  printf "$(n_ '  entry %s of the MBR, type 0x83 (Linux), ext4 LABEL=%s\n')" "$free_slot" "$LABEL"
+  echo "$(n_ '  Existing partitions are not modified and no file is deleted.')"
+  if [ "${ASSUME:-no}" != yes ]; then
+    printf "$(n_ 'Type exactly PERSISTENZA to continue: ')"
+    read -r ans
+    [ "$ans" = "PERSISTENZA" ] || die "$(n_ 'cancelled')"
+  fi
+
+  # entry: boot=0, CHS di inizio/fine in modalita' LBA (FE FF FF), tipo 0x83
+  printf '\x00\xfe\xff\xff\x83\xfe\xff\xff' \
+    | dd of="$disk" bs=1 seek=$(( 446 + (free_slot - 1) * 16 )) conv=notrunc status=none \
+    || die "$(n_ 'writing the partition entry failed')"
+  write_le32 "$disk" $(( 446 + (free_slot - 1) * 16 + 8 ))  "$((start / 512))"
+  write_le32 "$disk" $(( 446 + (free_slot - 1) * 16 + 12 )) "$((psize / 512))"
+  sync
+  [ "$(mbr_u32 "$disk" "$free_slot" 12)" = "$((psize / 512))" ] \
+    || die "$(n_ 'partition table check failed')"
+
+  # Il nodo della partizione puo' non comparire subito: BLKRRPART fallisce se una
+  # partizione del disco e' montata (al boot la partizione di sistema lo e'). Il
+  # filesystem viene quindi creato direttamente alla posizione della nuova voce,
+  # che e' esattamente dove il kernel la cerchera' al riavvio.
+  partprobe "$disk" >/dev/null 2>&1 || blockdev --rereadpt "$disk" >/dev/null 2>&1 || true
+  part=""
+  case "$disk" in *[0-9]) part="${disk}p${free_slot}" ;; *) part="${disk}${free_slot}" ;; esac
+  i=0
+  while [ "$i" -lt 20 ] && [ ! -b "$part" ]; do sleep 0.5; i=$((i + 1)); done
+  if [ -b "$part" ]; then
+    mkfs.ext4 -q -L "$LABEL" -m 1 "$part" || die "$(n_ 'mkfs.ext4 failed on the new partition')"
+  else
+    mkfs.ext4 -q -L "$LABEL" -m 1 -E offset="$start" "$disk" $(( psize / 4096 )) \
+      || die "$(nf_ 'mkfs.ext4 failed at offset %s of %s' "$start" "$disk")"
+    part="$part ($(n_ 'partition %s, visible after the reboot' "$free_slot"))"
+  fi
+  sync
+  echo
+  echo "$(nf_ 'Persistence ready on %s (LABEL=%s)' "$part" "$LABEL")"
+  echo "$(n_ 'Reboot from this stick: accounts, documents and settings will be saved.')"
 }
 
 cmd_format() {
@@ -72,7 +181,7 @@ cmd_format() {
   echo "  modello: $(lsblk -dno MODEL "$dev" 2>/dev/null | xargs)"
   echo "  size   : $(lsblk -dno SIZE "$dev" 2>/dev/null | xargs)"
   echo "  bus    : $tran"
-  echo "  fs     : $(blkid -o value -s TYPE "$dev" 2>/dev/null || echo "$(n_ 'none')")"
+  echo "  fs     : $(blkid -p -o value -s TYPE "$dev" 2>/dev/null || echo "$(n_ 'none')")"
   printf "$(n_ 'Type exactly FORMATTA to continue: ')"
   read -r ans
   [ "$ans" = "FORMATTA" ] || die "$(n_ 'cancelled')"
@@ -82,7 +191,8 @@ cmd_format() {
 
 case "${1:-status}" in
   status)  cmd_status ;;
+  add)     shift; cmd_add "$@" ;;
   init)    shift; cmd_init "$@" ;;
   format)  shift; cmd_format "$@" ;;
-  *) echo "$(n_ 'usage: nightos-persist [status|init [dev]|format /dev/sdXN]')"; exit 1 ;;
+  *) echo "$(n_ 'usage: nightos-persist [status|add|init [dev]|format /dev/sdXN]')"; exit 1 ;;
 esac

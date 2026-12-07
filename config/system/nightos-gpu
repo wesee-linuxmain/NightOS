@@ -8,9 +8,10 @@
 # Read-only: no module is loaded, no configuration is changed, no file written.
 set -uo pipefail
 
-# messaggi e lingua scelta (/usr/local/lib/nightos/i18n.sh)
-for _i18n in /usr/local/lib/nightos/i18n.sh "$(dirname "$0")/lib/nightos-i18n.sh"; do
-    [ -r "$_i18n" ] && . "$_i18n" && break
+# percorsi, colori, locking e messaggi (/usr/local/lib/nightos/common.sh,
+# che carica anche i18n.sh)
+for _lib in /usr/local/lib/nightos/common.sh "$(dirname "$0")/lib/nightos-common.sh"; do
+    [ -r "$_lib" ] && . "$_lib" && break
 done
 
 
@@ -23,7 +24,6 @@ case "${1:-}" in
     *) echo "ERROR: unknown option: $1" >&2; exit 2 ;;
 esac
 
-have()  { command -v "$1" >/dev/null 2>&1; }
 hdr()   { printf '\n== %s ==\n' "$*"; }
 field() { printf '  %-20s %s\n' "$1" "$2"; }
 first() { sed -n '1p'; }
@@ -45,13 +45,13 @@ session_type="${XDG_SESSION_TYPE:-}"
 
 # ------------------------------------------------------------- rendering
 gl_vendor="" ; gl_renderer="" ; gl_version=""
-if have glxinfo && [ -n "${DISPLAY:-}" ]; then
+if nightos_have glxinfo && [ -n "${DISPLAY:-}" ]; then
     info=$(glxinfo -B 2>/dev/null || true)
     gl_vendor=$(printf '%s\n' "$info" | sed -n 's/^OpenGL vendor string: //p' | first)
     gl_renderer=$(printf '%s\n' "$info" | sed -n 's/^OpenGL renderer string: //p' | first)
     gl_version=$(printf '%s\n' "$info" | sed -n 's/^OpenGL version string: //p' | first)
 fi
-if [ -z "$gl_renderer" ] && have eglinfo; then
+if [ -z "$gl_renderer" ] && nightos_have eglinfo; then
     gl_renderer=$(eglinfo 2>/dev/null | sed -n 's/^OpenGL renderer string: //p' | first)
 fi
 
@@ -93,7 +93,7 @@ fi
 printf "$(n_ 'NightOS GPU - %s\n')" "$(date -Is)"
 
 hdr "$(n_ 'Devices')"
-if have lspci; then
+if nightos_have lspci; then
     devs=$(lspci -nnk 2>/dev/null | grep -A3 -iE 'vga compatible controller|3d controller|display controller')
     if [ -n "$devs" ]; then
         printf '%s\n' "$devs" | sed 's/^/  /'

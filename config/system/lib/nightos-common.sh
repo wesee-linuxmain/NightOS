@@ -42,6 +42,30 @@ NIGHTOS_N=$'\033[0m'
 BLUE=$NIGHTOS_BLUE; GREEN=$NIGHTOS_GREEN; YELLOW=$NIGHTOS_YELLOW
 RED=$NIGHTOS_RED; N=$NIGHTOS_N
 
+# --- primitive condivise dai comandi -----------------------------------------
+# Erano copiate in piu' comandi con varianti diverse (larghezza, riga vuota
+# iniziale, controllo dell'uscita): ora c'e' una sola definizione.
+
+# nightos_section TESTO...: intestazione di sezione del report.
+nightos_section() {
+    printf '\n%s== %s ==%s\n' "$BLUE" "$*" "$N"
+}
+
+# nightos_have COMANDO: vero se il comando e' disponibile nel PATH.
+nightos_have() {
+    command -v "${1:-}" >/dev/null 2>&1
+}
+
+# nightos_parent_disk PERCORSO: disco che contiene una partizione
+# (/dev/sda1 -> /dev/sda, /dev/nvme0n1p2 -> /dev/nvme0n1).
+nightos_parent_disk() {
+    case "${1:-}" in
+        /dev/nvme*|/dev/mmcblk*) printf '%s' "$(printf '%s' "$1" | sed 's/p[0-9]*$//')" ;;
+        /dev/sd*|/dev/vd*|/dev/hd*) printf '%s' "$(printf '%s' "$1" | sed 's/[0-9]*$//')" ;;
+        *) printf '%s' "$1" ;;
+    esac
+}
+
 # nightos_device_authorized PERCORSO
 #   Vero se il dispositivo e' USB, ottico o dichiarato rimovibile dal firmware.
 #   Serve a impedire che un comando NightOS legga o scriva un disco interno.
@@ -124,6 +148,17 @@ nightos_persist_partition() {
 #   Vero se la persistenza e' montata (cioe' se le modifiche vengono salvate).
 nightos_persist_active() {
     mountpoint -q "$NIGHTOS_PERSIST" 2>/dev/null
+}
+
+# write_le32 FILE OFFSET VALORE
+#   Scrive un intero little-endian a 4 byte all'offset indicato (voci della
+#   tabella di partizione MBR). printf emette i byte direttamente nella pipe:
+#   passare per una command substitution perderebbe i byte nulli e sfaserebbe
+#   la voce. Usata da nightos-persist e nightos-storage.
+write_le32() {
+    local v=$3
+    printf "\\$(printf '%03o' $(( v & 255 )))\\$(printf '%03o' $(( (v >> 8) & 255 )))\\$(printf '%03o' $(( (v >> 16) & 255 )))\\$(printf '%03o' $(( (v >> 24) & 255 )))" \
+        | dd of="$1" bs=1 seek="$2" conv=notrunc status=none
 }
 
 # nightos_require_root [messaggio]

@@ -22,7 +22,6 @@ while [ $# -gt 0 ]; do
 done
 [ -n "$EXPORT" ] && exec > >(tee "$EXPORT") 2>&1
 
-have()  { command -v "$1" >/dev/null 2>&1; }
 hdr()   { printf '\n== %s ==\n' "$*"; }
 field() { printf '  %-22s %s\n' "$1" "$2"; }
 
@@ -51,7 +50,7 @@ field "swap" "$(awk '/^SwapTotal:/{printf "%d MiB", $2/1024}' /proc/meminfo)"
 # ---------------------------------------------------------------- PCI
 pci() {   # pci <pattern lspci> <etichetta>
     local out
-    have lspci || { field "$(n_ "$2")" "$(n_ 'lspci not available')"; return 0; }
+    nightos_have lspci || { field "$(n_ "$2")" "$(n_ 'lspci not available')"; return 0; }
     out=$(lspci -nnk 2>/dev/null | grep -A3 -iE "$1" | sed 's/^/    /')
     [ -n "$out" ] && printf "  %s:\n%s\n" "$(n_ "$2")" "$out" || field "$(n_ "$2")" "$(n_ 'not detected')"
 }
@@ -59,7 +58,7 @@ pci() {   # pci <pattern lspci> <etichetta>
 hdr "GPU"
 pci 'vga compatible controller|3d controller|display controller' "graphics adapters"
 # Lo stato (driver KMS, renderer, accelerazione) ha una sola fonte: nightos-gpu.
-if have nightos-gpu; then
+if nightos_have nightos-gpu; then
     field "$(n_ 'state')" "$(nightos-gpu --short 2>/dev/null)"
 else
     field "$(n_ 'state')" "nightos-gpu not available"
@@ -72,29 +71,29 @@ field "$(n_ 'disks')" "$(lsblk -dno NAME,SIZE,MODEL 2>/dev/null | awk '{ printf 
 hdr "USB"
 pci 'usb controller' "controller USB"
 field "$(n_ 'USB devices')" "$(lsusb 2>/dev/null | wc -l)"
-have lsusb && lsusb 2>/dev/null | sed 's/^/    /' | head -20
+nightos_have lsusb && lsusb 2>/dev/null | sed 's/^/    /' | head -20
 
 # ---------------------------------------------------------------- rete
 hdr "$(n_ 'Network')"
 pci 'ethernet|network controller' "network adapters"
 field "$(n_ 'interfaces')" "$(ip -o link show 2>/dev/null | awk -F': ' '{ print $2 }' | paste -sd' ' -)"
-have nmcli && { printf '  NetworkManager:\n'; nmcli -t -f DEVICE,TYPE,STATE device 2>/dev/null | sed 's/^/    /'; }
-if have iw; then
+nightos_have nmcli && { printf '  NetworkManager:\n'; nmcli -t -f DEVICE,TYPE,STATE device 2>/dev/null | sed 's/^/    /'; }
+if nightos_have iw; then
     printf '  Wi-Fi:\n'
     iw dev 2>/dev/null | awk '/Interface|ssid|channel/ { print "    " $0 }' | head -12
 fi
-have rfkill && { printf '  Radio:\n'; rfkill list 2>/dev/null | sed 's/^/    /'; }
+nightos_have rfkill && { printf '  Radio:\n'; rfkill list 2>/dev/null | sed 's/^/    /'; }
 
 # ---------------------------------------------------------------- audio / bt
 hdr "Audio"
 pci 'audio device|multimedia audio' "audio controllers"
-have aplay && aplay -l 2>/dev/null | sed 's/^/    /'
+nightos_have aplay && aplay -l 2>/dev/null | sed 's/^/    /'
 field "$(n_ 'audio server')" "$(systemctl is-active pipewire 2>/dev/null || echo "$(n_ 'not running')")"
 
 hdr "Bluetooth"
-if have lsusb && lsusb 2>/dev/null | grep -qi bluetooth; then
+if nightos_have lsusb && lsusb 2>/dev/null | grep -qi bluetooth; then
     field "$(n_ 'adapter')" "$(n_ 'USB Bluetooth detected')"
-elif have lspci && lspci 2>/dev/null | grep -qi bluetooth; then
+elif nightos_have lspci && lspci 2>/dev/null | grep -qi bluetooth; then
     field "$(n_ 'adapter')" "$(n_ 'PCI Bluetooth detected')"
 else
     field "$(n_ 'adapter')" "$(n_ 'not detected')"
@@ -103,7 +102,7 @@ fi
 # ---------------------------------------------------------------- firmware
 hdr "$(n_ 'Drivers and firmware')"
 field "$(n_ 'loaded modules')" "$(lsmod 2>/dev/null | awk 'NR>1 { print $1 }' | wc -l)"
-if have dmesg; then
+if nightos_have dmesg; then
     miss=$(dmesg 2>/dev/null | grep -i 'firmware' | grep -iE 'failed|not found|missing' | head -20)
     if [ -n "$miss" ]; then
         printf "  %s\n" "$(n_ 'missing firmware:')"
@@ -115,6 +114,6 @@ fi
 for d in iwlwifi amdgpu nvidia brcm mediatek intel/sof rtl_nic rtw88 rtw89; do
     [ -d "/lib/firmware/$d" ] && field "$(n_ 'firmware')" "$(nf_ '%s present' "$d")"
 done
-have lspci && { printf "  %s\n" "$(n_ 'drivers in use:')"; lspci -nnk 2>/dev/null | awk '/Kernel driver in use/ { print "    " $NF }' | sort -u; }
+nightos_have lspci && { printf "  %s\n" "$(n_ 'drivers in use:')"; lspci -nnk 2>/dev/null | awk '/Kernel driver in use/ { print "    " $NF }' | sort -u; }
 
 printf "\n%s\n" "$(n_ 'Report generated. No personal data collected.')"

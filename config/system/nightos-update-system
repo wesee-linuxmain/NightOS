@@ -295,12 +295,15 @@ if [ -d "$RUN/squashfs" ] || [ "$MODE" = check ]; then :; else
 fi
 
 # ------------------------------------------------------------------ manifest
+# Gli strumenti esterni si verificano PRIMA di usarli: senza openssl il
+# controllo della chiave falliva con "chiave pubblica non valida", un messaggio
+# che mandava a cercare il problema sbagliato.
+command -v curl >/dev/null 2>&1 || die "curl non installato"
+command -v openssl >/dev/null 2>&1 || die "openssl non installato"
 [ -r "$PUBKEY" ] || die "chiave pubblica di aggiornamento assente ($PUBKEY)"
 openssl pkey -pubin -in "$PUBKEY" -noout -text 2>/dev/null | head -1 \
     | grep -q '^ED25519 Public-Key:' \
     || die "chiave pubblica di aggiornamento non valida ($PUBKEY)"
-command -v curl >/dev/null 2>&1 || die "curl non installato"
-command -v openssl >/dev/null 2>&1 || die "openssl non installato"
 
 mkdir -p "$WORK"
 PROTO_RULES='=https'

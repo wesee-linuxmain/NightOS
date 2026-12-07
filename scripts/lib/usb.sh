@@ -230,6 +230,136 @@ usb_write_adaptive() {
   return 0
 }
 
+# usb_mbr_add_partition DEV MIN_MB: aggiunge una partizione Linux nello spazio
+# libero dopo l'ultima voce della tabella MBR e stampa "<numero> <inizio> <fine>"
+# in byte. Non tocca le voci esistenti: scrive solo in uno slot libero, quindi
+# nessun dato gia' presente puo' essere sovrascritto. Rifiuta (codice != 0) se:
+#   * la tabella non e' MBR valida (firma 55AA);
+#   * il disco usa GPT (voce protettiva 0xee): l'MBR non e' la tabella vera;
+#   * non c'e' uno slot libero;
+#   * lo spazio libero residuo e' minore di MIN_MB.
+# L'inizio e' allineato a 1 MiB, come le partizioni create dall'immagine.
+usb_mbr_add_partition() {
+  local dev="$1" min_mb="${2:-512}"
+  python3 - "$dev" "$min_mb" <<'PY'
+import os, struct, sys
+
+dev, min_mb = sys.argv[1], int(sys.argv[2])
+with open(dev, 'r+b') as f:
+    mbr = bytearray(f.read(512))
+    if len(mbr) < 512 or bytes(mbr[510:512]) != b'\x55\xaa':
+        print('tabella MBR non valida (firma 55AA assente)', file=sys.stderr)
+        sys.exit(2)
+    entries, last_end, free_slot = [], 0, 0
+    for i in range(4):
+        e = 446 + i * 16
+        ptype = mbr[e + 4]
+        start, size = struct.unpack('<II', bytes(mbr[e + 8:e + 16]))
+        if ptype == 0xee:
+            print('il disco usa GPT: la partizione va creata con parted', file=sys.stderr)
+            sys.exit(3)
+        # occupa spazio ogni voce con dimensione diversa da zero, anche se il
+        # tipo e' 0: la ISO ibrida descrive se stessa con una voce non standard
+        # e ignorarla farebbe partire la nuova partizione sopra l'ISO
+        if size:
+            entries.append((i + 1, start * 512, size * 512, ptype))
+            last_end = max(last_end, (start + size) * 512)
+        elif not ptype and not free_slot:
+            free_slot = i + 1
+    if not free_slot:
+        print('nessuno slot libero nella tabella MBR (4 voci in uso)', file=sys.stderr)
+        sys.exit(4)
+    f.seek(0, os.SEEK_END)
+    disk = f.tell()
+    start = ((last_end + 1048575) // 1048576) * 1048576
+    if start < 1048576:
+        start = 1048576
+    if start >= disk:
+        print('nessuno spazio dopo l\'ultima partizione', file=sys.stderr)
+        sys.exit(5)
+    size = ((disk - start) // 512) * 512
+    if size < min_mb * 1024 * 1024:
+        print('spazio residuo %d MiB, minimo %d MiB' % (size // 1048576, min_mb),
+              file=sys.stderr)
+        sys.exit(6)
+    e = 446 + (free_slot - 1) * 16
+    s0, z0 = start // 512, size // 512
+    end = s0 + z0 - 1
+    mbr[e:e + 16] = bytes([
+        0x00, 0xFE, 0xFF, 0xFF, 0x83, 0xFE, 0xFF, 0xFF,
+    ]) + struct.pack('<II', s0, z0)
+    f.seek(0)
+    f.write(mbr)
+    f.flush()
+    os.fsync(f.fileno())
+print(free_slot, start, start + size)
+PY
+}
+
+# usb_wait_part DEV N [SEC]: attende il nodo della partizione N (partprobe puo'
+# impiegare qualche istante, soprattutto su USB).
+usb_wait_part() {
+  local dev="$1" n="$2" secs="${3:-10}" i=0 part
+  part=$(usb_part "$dev" "$n")
+  while [ "$i" -lt $(( secs * 2 )) ]; do
+    [ -b "$part" ] && { printf '%s' "$part"; return 0; }
+    sleep 0.5
+    i=$((i + 1))
+  done
+  return 1
+}
+
+# usb_format_at DEV OFFSET SIZE_BYTES: crea ext4 NIGHTOS-PERSIST all'offset
+# indicato scrivendo direttamente sul dispositivo. Serve quando il nodo della
+# nuova partizione non e' ancora visibile (BLKRRPART fallisce se una partizione
+# del disco e' montata, come capita al boot): il filesystem e' comunque nel
+# punto giusto e il kernel lo vede al riavvio successivo.
+# usb_mke2fs: percorso di mke2fs. In Debian sta in /sbin, che non e' sempre
+# nel PATH di chi lancia lo script: si cerca anche li' invece di rinunciare.
+usb_mke2fs() {
+  local p
+  p=$(command -v mke2fs 2>/dev/null || true)
+  [ -n "$p" ] || for p in /sbin/mke2fs /usr/sbin/mke2fs; do [ -x "$p" ] && break; done
+  [ -x "$p" ] || return 1
+  printf '%s' "$p"
+}
+
+usb_format_at() {
+  local dev="$1" start="$2" size="$3" mk
+  mk=$(usb_mke2fs) || return 1
+  "$mk" -q -t ext4 -F -b 4096 -L NIGHTOS-PERSIST -m 1 \
+    -E offset="$start" "$dev" $(( size / 4096 )) >/dev/null 2>&1
+}
+
+# usb_create_persist DEV [MIN_MB]: crea la partizione NIGHTOS-PERSIST nello
+# spazio libero del disco e la formatta ext4. Stampa il dispositivo creato.
+# Non modifica ne' cancella nessuna partizione esistente.
+usb_create_persist() {
+  local dev="$1" min_mb="${2:-512}" info slot start end part mk
+  mk=$(usb_mke2fs) || { echo 'mke2fs non disponibile' >&2; return 1; }
+  info=$(usb_mbr_add_partition "$dev" "$min_mb") || return 1
+  slot=$(printf '%s\n' "$info" | awk '{print $1}')
+  start=$(printf '%s\n' "$info" | awk '{print $2}')
+  end=$(printf '%s\n' "$info" | awk '{print $3}')
+  [ -n "$slot" ] && [ "$start" -gt 0 ] && [ "$end" -gt "$start" ] || return 1
+  partprobe "$dev" >/dev/null 2>&1 || blockdev --rereadpt "$dev" >/dev/null 2>&1 || true
+  part=$(usb_wait_part "$dev" "$slot" 6 2>/dev/null) || part=""
+  if [ -n "$part" ] && [ -b "$part" ]; then
+    "$mk" -q -t ext4 -F -b 4096 -L NIGHTOS-PERSIST -m 1 "$part" >/dev/null 2>&1 || {
+      echo "mkfs.ext4 fallito su $part" >&2
+      return 1
+    }
+  else
+    # nodo non disponibile: si formatta direttamente alla posizione della voce
+    usb_format_at "$dev" "$start" "$(( end - start ))" || {
+      echo "mkfs.ext4 fallito su $dev all'offset $start" >&2
+      return 1
+    }
+    part="${dev}${slot}"
+  fi
+  printf '%s' "$part"
+}
+
 # usb_sysb_create DEV INIZIO DIMENSIONE: FAT32 NIGHTOS-B alla fine del disco.
 usb_sysb_create() {
   local dev="$1" start="$2" size="$3" part n

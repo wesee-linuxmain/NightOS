@@ -7,21 +7,20 @@ for _lib in /usr/local/lib/nightos/common.sh "$(dirname "$0")/lib/nightos-common
   [ -r "$_lib" ] && . "$_lib" && break
 done
 
-h() { printf '\n%s== %s ==%s\n' "$BLUE" "$*" "$N"; }
 
-h "$(n_ 'Network adapters detected')"
+nightos_section "$(n_ 'Network adapters detected')"
 if command -v lspci >/dev/null; then
   lspci -nnk | awk '/Ethernet controller|Network controller/{print "  "$0; f=1; next} f&&/Kernel driver in use/{print "    "$0; f=0} f&&/Kernel modules/{print "    "$0}' 
 else
   echo "$(n_ '  lspci not available')"
 fi
 
-h "$(n_ 'Interfaces')"
+nightos_section "$(n_ 'Interfaces')"
 ip -brief addr show | sed 's/^/  /'
 
 # Driver di rete piu' comuni: Ethernet (Intel, Realtek, Broadcom, PCIe) e
 # Wi-Fi (Intel, Atheros, Realtek, MediaTek, Broadcom).
-h "$(n_ 'Loaded drivers')"
+nightos_section "$(n_ 'Loaded drivers')"
 NETDRV="r8169 r8168 r8125 e1000 e1000e igb igc ixgbe i40e ice bnxt_en tg3 atlantic alx
  iwlwifi iwlmvm iwlmei ath9k ath10k_pci ath11k ath11k_pci ath12k rtw88_8822ce rtw88_8821ce
  rtw89_pci rtw89_8852ae mt7921e mt7921u mt7922e mt7601u mt76x2e brcmfmac brcmsmac zd1211rw"
@@ -31,14 +30,14 @@ for m in $NETDRV; do
   fi
 done
 # interfaccia -> driver effettivo (utile quando il modulo e' integrato nel kernel)
-h "$(n_ 'Driver in use for each interface')"
+nightos_section "$(n_ 'Driver in use for each interface')"
 for i in /sys/class/net/*; do
   n=${i##*/}; [ "$n" = lo ] && continue
   d=$(basename "$(readlink -f "$i/device/driver" 2>/dev/null)" 2>/dev/null || true)
   printf '  %-12s %-14s %s\n' "$n" "${d:-$(n_ 'built-in/-')}" "$(cat "$i/operstate" 2>/dev/null)"
 done
 
-h "$(n_ 'Firmware missing from the kernel log')"
+nightos_section "$(n_ 'Firmware missing from the kernel log')"
 if dmesg 2>/dev/null | grep -qi 'firmware.*failed\|Direct firmware load.*failed'; then
   dmesg | grep -i 'firmware' | grep -i 'fail' | tail -10 | sed 's/^/  /'
   printf "$(n_ '  %sHint: add the matching firmware package (firmware-*).%s\n')" "$YELLOW" "$N"
@@ -46,10 +45,10 @@ else
   printf "$(n_ '  %sno recent firmware loading error%s\n')" "$GREEN" "$N"
 fi
 
-h "$(n_ 'RF block (Wi-Fi/Bluetooth)')"
+nightos_section "$(n_ 'RF block (Wi-Fi/Bluetooth)')"
 if command -v rfkill >/dev/null; then rfkill list | sed 's/^/  /'; else echo "$(n_ '  rfkill not installed')"; fi
 
-h "$(n_ 'NetworkManager status')"
+nightos_section "$(n_ 'NetworkManager status')"
 if command -v nmcli >/dev/null; then
   if systemctl is-active --quiet NetworkManager 2>/dev/null; then
     printf "$(n_ '  %sNetworkManager running%s\n')" "$GREEN" "$N"
@@ -63,11 +62,11 @@ else
   echo "$(n_ '  nmcli not available')"
 fi
 
-h "$(n_ 'Addressing and DNS')"
+nightos_section "$(n_ 'Addressing and DNS')"
 printf "$(n_ '  default route: %s\n')" "$(ip route show default 2>/dev/null | head -1 || echo "$(n_ 'none')")"
 printf '  DNS          : %s\n' "$(grep -m3 '^nameserver' /etc/resolv.conf 2>/dev/null | paste -sd' ' - || echo "$(n_ 'none')")"
 
-h "$(n_ 'Connectivity tests')"
+nightos_section "$(n_ 'Connectivity tests')"
 if ping -c1 -W2 1.1.1.1 >/dev/null 2>&1; then
   printf "  %s%s%s\n" "$GREEN" "$(n_ 'ICMP to 1.1.1.1: OK')" "$N"
 else

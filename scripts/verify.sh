@@ -354,6 +354,180 @@ case "$INITRD_LIST" in
   *) ko "fsck.ext4 assente dall'initramfs" ;;
 esac
 
+hdr "Persistenza: riconoscimento e creazione"
+# Il tipo del filesystem persistente deve essere letto dal superblocco: con
+# 'blkid' (cache) una partizione appena creata risultava "sconosciuta" e il
+# sistema ripiegava sulla modalita' temporanea pur avendo la persistenza.
+if grep -q 'fs=$(dev_fs_type "$PERSIST_DEV")' "$PROJECT_DIR/config/initramfs/init"; then
+  ok "initramfs: tipo della persistenza letto con blkid -p (nessuna cache)"
+else
+  ko "initramfs: tipo della persistenza non letto dal superblocco"
+fi
+grep -q '^persist_hint()' "$PROJECT_DIR/config/initramfs/init" \
+  && ok "initramfs: la modalita' temporanea spiega come creare la persistenza" \
+  || ko "initramfs: nessuna indicazione quando la persistenza manca"
+# La ISO scritta su chiavetta deve restare persistente: la partizione viene
+# creata nello spazio libero dopo la scrittura.
+if grep -q 'usb_create_persist' "$PROJECT_DIR/scripts/write-usb.sh"; then
+  ok "write-usb: la ISO scritta su USB riceve NIGHTOS-PERSIST"
+else
+  ko "write-usb: la scrittura della ISO lascia la chiavetta senza persistenza"
+fi
+if grep -q '^cmd_add()' "$PROJECT_DIR/config/system/nightos-persist"; then
+  ok "nightos-persist add: persistenza creabile senza riscrivere il supporto"
+else
+  ko "nightos-persist add assente"
+fi
+# firstboot: l'account deve avere una home propria e scrivibile, altrimenti la
+# sessione XFCE esce subito e LightDM torna alla schermata di accesso.
+if grep -q 'chown -R "$USER_NAME:$USER_NAME" "$HOME_DIR"' "$PROJECT_DIR/config/system/nightos-firstboot"; then
+  ok "firstboot: proprietario della home corretto prima del desktop"
+else
+  ko "firstboot: la home dell'account non viene verificata"
+fi
+if grep -q 'passwd -S "$USER_NAME"' "$PROJECT_DIR/config/system/nightos-firstboot"; then
+  ok "firstboot: la password viene verificata prima di uscire"
+else
+  wa "firstboot: nessuna verifica che l'account possa autenticarsi"
+fi
+# nessuna home estranea puo' finire nell'immagine (uid 1000 = primo account)
+if grep -q 'home di build rimossa' "$PROJECT_DIR/scripts/configure-rootfs.sh"; then
+  ok "configure: /home ripulita dall'immagine (nessun account precreato)"
+else
+  ko "configure: /home non viene ripulita: file di build finirebbero nell'immagine"
+fi
+
+hdr "Audit: autorizzazione dei dispositivi e archivio di ripristino"
+# spec_dev() viene estratta dall'initramfs ed eseguita con dev_is_medium
+# simulato: un percorso esplicito (nightos.persistence=/dev/...) deve superare
+# la stessa verifica della ricerca per etichetta, altrimenti scavalca
+# ALLOW_INTERNAL=0 e puo' usare un disco interno come persistenza.
+_TMP=$(mktemp -d) || { ko "mktemp non disponibile"; }
+sed -n '/^spec_dev() {/,/^}/p' "$PROJECT_DIR/config/initramfs/init" > "$_TMP/spec.sh"
+cat >> "$_TMP/spec.sh" <<'SH'
+dev_is_medium() { [ "${MEDIUM_OK:-0}" = 1 ]; }
+authorized_devices() { :; }
+ALLOW_INTERNAL=0
+MEDIUM_OK="${1:-0}"
+case "$2" in
+  deny)  out=$(spec_dev "$3" 2>/dev/null); rc=$?; [ "$rc" -ne 0 ] && [ -z "$out" ] ;;
+  allow) out=$(spec_dev "$3" 2>/dev/null); rc=$?; [ "$rc" -eq 0 ] && [ "$out" = "$(readlink -f "$3")" ] ;;
+esac
+SH
+if [ -n "$(sed -n '/^spec_dev() {/,/^}/p' "$PROJECT_DIR/config/initramfs/init")" ]; then
+  ok "audit: spec_dev estraibile per il test"
+else
+  ko "audit: spec_dev non trovata nell'initramfs"
+fi
+if bash "$_TMP/spec.sh" 0 deny /dev/vda; then
+  ok "initramfs: percorso esplicito su disco interno rifiutato (ALLOW_INTERNAL=0)"
+else
+  ko "initramfs: un percorso esplicito puo' scavalcare ALLOW_INTERNAL=0"
+fi
+if bash "$_TMP/spec.sh" 0 deny /etc/hostname; then
+  ok "initramfs: percorso esplicito non a blocchi rifiutato"
+else
+  ko "initramfs: un percorso non a blocchi viene accettato"
+fi
+if bash "$_TMP/spec.sh" 0 deny /dev/disk/by-label/NIGHTOS-PERSIST; then
+  ok "initramfs: symlink /dev/disk/by-* non risolvibile rifiutato"
+else
+  ko "initramfs: un symlink di /dev viene accettato senza verifica"
+fi
+_BLK=""
+for _d in /dev/loop0 /dev/loop1 /dev/sda /dev/vda /dev/nvme0n1; do [ -b "$_d" ] && { _BLK=$_d; break; }; done
+if [ -n "$_BLK" ]; then
+  if bash "$_TMP/spec.sh" 1 allow "$_BLK"; then
+    ok "initramfs: dispositivo autorizzato accettato e risolto ($_BLK)"
+  else
+    ko "initramfs: un dispositivo autorizzato viene rifiutato"
+  fi
+else
+  wa "initramfs: nessun dispositivo a blocchi per il caso positivo"
+fi
+
+# validate_listing() di nightos-restore: un archivio non fidato non deve poter
+# scrivere fuori dalla persistenza ne' passare attraverso un collegamento.
+sed -n '/^validate_listing() {/,/^}/p' "$PROJECT_DIR/config/system/nightos-restore" > "$_TMP/val.sh"
+if [ -s "$_TMP/val.sh" ]; then
+  ok "audit: validate_listing estraibile per il test"
+else
+  ko "audit: validate_listing non trovata in nightos-restore"
+fi
+{
+  printf '%s\n' 'nf_() { printf "%s" "$1"; }'
+  printf '%s\n' 'validate_listing "$1" 2>/dev/null'
+} >> "$_TMP/val.sh"
+_rt() { bash "$_TMP/val.sh" "$1"; }
+_val() {  # <atteso 0|1> <descrizione> <righe dell'elenco...>
+  local want=$1 desc=$2; shift 2
+  printf '%s\n' "$@" > "$_TMP/listing"
+  if _rt "$_TMP/listing"; then _got=0; else _got=1; fi
+  if [ "$_got" = "$want" ]; then ok "ripristino: $desc"; else ko "ripristino: $desc (esito $_got, atteso $want)"; fi
+}
+_val 0 "archivio normale accettato" \
+  'drwxr-xr-x u/g 0 2026-12-06 10:00 home/' \
+  '-rw-r--r-- u/g 12 2026-12-06 10:00 home/u/file' \
+  'lrwxrwxrwx u/g 0 2026-12-06 10:00 home/u/l -> ../altro' \
+  'hrw-r--r-- u/g 0 2026-12-06 10:00 home/u/h link to home/u/file'
+_val 1 "percorso assoluto rifiutato"      '/etc/passwd'
+_val 1 "componente .. rifiutato"          'home/../../etc/x'
+_val 1 "fuori da home/ e overlay/upper/"   'boot/grub/grub.cfg'
+_val 1 "dispositivo a blocchi rifiutato"  'brw-rw---- r/r 1 2026-12-06 10:00 home/u/sda'
+_val 1 "symlink assoluto rifiutato"       'lrwxrwxrwx u/g 0 2026-12-06 10:00 home/u/pwn -> /etc'
+_val 1 "symlink che esce dall'albero"     'lrwxrwxrwx u/g 0 2026-12-06 10:00 home/u/e -> ../../../../etc'
+_val 1 "scrittura attraverso un symlink"  'lrwxrwxrwx u/g 0 2026-12-06 10:00 home/u/l -> /tmp' 'home/u/l/x'
+_val 1 "hardlink assoluto rifiutato"      'hrw-r--r-- u/g 0 2026-12-06 10:00 home/u/h link to /etc/passwd'
+# archivio reale: valido (symlink relativo, hardlink, file nascosto) e malevolo
+if command -v tar >/dev/null 2>&1; then
+  mkdir -p "$_TMP/src/home/u/Docs" "$_TMP/src/overlay/upper/etc"
+  echo a > "$_TMP/src/home/u/Docs/d"
+  echo b > "$_TMP/src/overlay/upper/etc/c"
+  echo h > "$_TMP/src/home/u/.hidden"
+  ln -s ../altro "$_TMP/src/home/u/Docs/s"
+  ln "$_TMP/src/home/u/Docs/d" "$_TMP/src/home/u/hard"
+  ( cd "$_TMP/src" && tar -cf "$_TMP/ok.tar" home overlay/upper ) 2>/dev/null
+  if LC_ALL=C tar -tf "$_TMP/ok.tar" > "$_TMP/ok.list" 2>/dev/null && \
+     LC_ALL=C tar -tvf "$_TMP/ok.tar" > "$_TMP/ok.tv" 2>/dev/null; then
+    if _rt "$_TMP/ok.tv"; then ok "ripristino: archivio reale valido accettato"; else ko "ripristino: archivio reale valido rifiutato"; fi
+  else
+    wa "ripristino: impossibile creare l'archivio di prova"
+  fi
+  mkdir -p "$_TMP/bad/home/u"
+  ln -s /etc "$_TMP/bad/home/u/pwn"
+  ( cd "$_TMP/bad" && tar -cf "$_TMP/bad.tar" home ) 2>/dev/null
+  LC_ALL=C tar -tvf "$_TMP/bad.tar" > "$_TMP/bad.tv" 2>/dev/null || true
+  if _rt "$_TMP/bad.tv"; then ko "ripristino: archivio con symlink a /etc accettato"; else ok "ripristino: archivio con symlink a /etc rifiutato"; fi
+else
+  wa "ripristino: tar non disponibile per gli archivi reali"
+fi
+grep -q 'LC_ALL=C tar --zstd -tvf' "$PROJECT_DIR/config/system/nightos-restore" \
+  && ok "ripristino: elenco analizzato con LC_ALL=C (formato stabile)" \
+  || ko "ripristino: elenco analizzato con un locale variabile"
+
+# Backup: un file modificato durante la lettura (tar esce 1) non deve annullare
+# l'archivio; solo gli errori veri (>= 2) lo annullano.
+if grep -q 'tar_rc' "$PROJECT_DIR/config/system/nightos-backup" && \
+   grep -q -- '-ge 2' "$PROJECT_DIR/config/system/nightos-backup"; then
+  ok "backup: tar che esce 1 (file cambiato) non annulla il backup"
+else
+  ko "backup: un file modificato durante la copia annulla il backup"
+fi
+
+# Conferma dello slot: lightdm vivo non basta.
+if grep -q 'xfce4-session' "$PROJECT_DIR/config/system/nightos-slot-health" && \
+   grep -q 'lightdm-gtk-greeter' "$PROJECT_DIR/config/system/nightos-slot-health"; then
+  ok "A/B: la conferma richiede greeter o sessione XFCE, non solo lightdm"
+else
+  ko "A/B: la conferma si basa solo su lightdm in esecuzione"
+fi
+grep -q 'command -v openssl' "$PROJECT_DIR/config/system/nightos-update-system" \
+  && [ "$(grep -n 'command -v openssl' "$PROJECT_DIR/config/system/nightos-update-system" | cut -d: -f1)" \
+       -lt "$(grep -n 'openssl pkey -pubin' "$PROJECT_DIR/config/system/nightos-update-system" | cut -d: -f1)" ] \
+  && ok "updater: openssl verificato prima dell'uso" \
+  || ko "updater: openssl usato prima di verificarne la presenza"
+rm -rf "$_TMP"
+
 hdr "Immagine disco"
 if [ -f "$IMG" ]; then
   sig=$(od -A n -t x1 -j 510 -N 2 "$IMG" | tr -d ' \n')
@@ -1017,8 +1191,13 @@ if grep -qs 'nightos_device_authorized' "$ROOTFS/usr/local/sbin/nightos-persist"
 else
   ko "nightos-persist senza filtro sui dischi interni"
 fi
+# La validazione vera e' in validate_listing(): percorsi assoluti/'..', voci
+# fuori da home/ e overlay/upper/, dispositivi e collegamenti che escono
+# dall'albero. I test funzionali della funzione sono piu' sopra.
 if grep -qs 'RESTORE' "$ROOTFS/usr/local/sbin/nightos-restore" && \
-   grep -qs 'percorso assoluto' "$ROOTFS/usr/local/sbin/nightos-restore" && \
+   grep -qs 'validate_listing' "$ROOTFS/usr/local/sbin/nightos-restore" && \
+   grep -qs 'path with \.\.' "$ROOTFS/usr/local/sbin/nightos-restore" && \
+   grep -qs 'outside home/' "$ROOTFS/usr/local/sbin/nightos-restore" && \
    grep -qs 'dry-run' "$ROOTFS/usr/local/sbin/nightos-restore"; then
   ok "nightos-restore: validazione archivio, dry-run e conferma"
 else

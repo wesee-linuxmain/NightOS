@@ -20,7 +20,10 @@ never installs to the internal disk.
   after three failed attempts it falls back to the other slot. The initramfs
   validates the squashfs of the selected slot and realigns `slot-state` and
   `grubenv` if the bootloader picked a broken slot. `nightos-slot-health`
-  confirms a slot only after LightDM and `/` are healthy.
+  confirms a slot only after the greeter or an XFCE session has started (it
+  waits up to 75 s, because the unit starts together with LightDM) and `/` is
+  healthy: a system that reaches the login screen but cannot open the session
+  is not confirmed.
 - **Updater.** `update nightos` installs a signed release manifest plus image
   into the inactive slot (Ed25519 signature, SHA-256 and size for every file).
   `nightos-update` is the normal Debian package update and is a different tool.
@@ -30,12 +33,41 @@ Layout of a USB image (8 GiB nominal):
 | Area | Contents |
 | --- | --- |
 | MBR + gap | BIOS boot code (`boot.img` + `core.img` from `core.cfg`) |
-| `NIGHTOS-SYS` (FAT) | kernel, initramfs, GRUB, squashfs, boot metadata |
-| `NIGHTOS-B` (FAT) | slot B kernel/initramfs after the first update |
-| `NIGHTOS-PERSIST` (ext4) | `/home` and overlay |
+| `NIGHTOS-SYS` (FAT, p1) | kernel, initramfs, GRUB, squashfs, boot metadata |
+| `NIGHTOS-PERSIST` (ext4, p2) | `/home` and overlay |
+| `NIGHTOS-B` (FAT, p3) | slot B kernel/initramfs after the first update |
+
+The order matters: the persistence sits between the two slots, so an update
+writes only `p3` and the user data in `p2` is never part of what is replaced.
+No component writes to the whole device while running.
 
 The ISO is a hybrid image: El Torito BIOS boot plus an EFI system partition,
 sharing the same kernel, initramfs and squashfs.
+
+## Persistence
+
+`NIGHTOS-PERSIST` is created by the build, not by the user:
+
+| Artifact | How the persistence is created |
+| --- | --- |
+| USB image (`mk-image.sh`) | third-to-last step of the layout: p2 spans all the space between the slots, `mke2fs -L NIGHTOS-PERSIST`; `verify.sh` re-reads the label from the superblock at the partition offset |
+| ISO written by `write-usb.sh --artifact iso` | the ISO9660 image cannot contain a partition, so after the copy the writer adds a free MBR entry in the space left on the stick and formats it (`usb_create_persist` in `scripts/lib/usb.sh`) |
+| ISO written by `dd` | nothing: the stick runs in temporary mode. `sudo nightos-persist add` from the running system creates the partition in the free space, without touching existing data |
+
+The initramfs finds the partition by label on every block device whose medium
+is USB/removable (`nightos_device_authorized`), never by a fixed name such as
+`/dev/sda2`. The filesystem type is read from the superblock (`blkid -p`), not
+from the `blkid` cache, and retried for a few seconds after `mdev`: a newly
+formatted partition has no cache entry and used to be reported as unknown,
+which silently switched a valid stick to temporary mode.
+
+`nightos-persist add` writes one MBR entry and formats only the new area: it
+refuses internal disks and GPT media, requires root, and asks for a typed
+confirmation (`PERSISTENZA`). It is never called from boot, from an update or
+from `write-usb.sh`'s image path. If the kernel cannot expose the new node yet
+(the system partition is mounted, so `BLKRRPART` fails), the ext4 filesystem is
+created at the partition offset with `mke2fs -E offset` and the partition
+appears at the next boot.
 
 ## Repository layout
 
@@ -56,8 +88,8 @@ scripts/
   mk-iso.sh               hybrid ISO
   write-bios-boot.sh      shared MBR/core.img writer (build and repair)
   repair-bios-boot.sh     repairs already-written 1.2 BIOS media
-  verify.sh               static and image-level verification
-  write-usb.sh            safe writer for real USB devices
+  verify.sh               static and image-level verification (459 checks)
+  write-usb.sh            safe writer (image, or ISO + automatic persistence)
   nightos-release.sh      signed release manifest generation
   nightos-keys.sh         project signing key management
   lib/                    config, logging, dependency and USB helpers
@@ -65,8 +97,20 @@ tools/                    local toolchain and cached .deb packages (generated)
 build/                    symlinks to the work area and build outputs (generated)
 dist/                     release artifacts (generated, not tracked)
 logs/                     build and verification logs (generated, not tracked)
-docs/                     developer documentation
+docs/                     developer documentation and release notes
 ```
+
+Shared code has one home: `config/system/lib/nightos-common.sh` (paths,
+labels, device authorization, section/formatting helpers, used by the system
+commands) and `config/system/lib/nightos-initramfs.sh` (initramfs assembly,
+shared by the build and by `nightos-mkinitramfs`). Build-side helpers live in
+`scripts/lib/`. A helper used by a second script must move into a library, not
+be copied.
+
+Documents: [`RELEASE-NOTES-<version>.md`](RELEASE-NOTES-1.4.md) for a release,
+[`../CHANGELOG.md`](../CHANGELOG.md) for the history,
+[`../SECURITY.md`](../SECURITY.md) for the guarantees,
+[`../CONTRIBUTING.md`](../CONTRIBUTING.md) for the workflow.
 
 Source, configuration and generated data are kept separate: only `config/`,
 `scripts/`, `docs/`, `README.md` and the license are tracked sources.
@@ -169,8 +213,13 @@ current tree.
   it asks for an explicit confirmation and offers no unattended mode except the
   internal `--assume-confirmed` used after `scrittura.sh` collected it.
 - Default accounts are created by the first-boot wizard; the image ships no
-  fixed password. Test credentials used during development must never be
-  baked into artifacts.
+  fixed password and no user account at all (`configure-rootfs.sh` fails the
+  build if `/etc/passwd` contains a user with a real shell and uid >= 1000).
+  Test credentials used during development must never be baked into artifacts.
+- The wizard owns the home of the account it creates (`chown` only when the
+owner is wrong) and checks `passwd -S` before leaving: an account that cannot
+authenticate, or a home it cannot write, is what makes LightDM return to the
+greeter after a correct password.
 
 ## Releases
 
