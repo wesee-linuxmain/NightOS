@@ -208,12 +208,15 @@ if [ -f "$SQUASH" ]; then
   # " -> destinazione" ai collegamenti simbolici
   has_path() { grep -qE "squashfs-root/$1( -> |\$)" "$SQLIST"; }
   # configurazione minimale: le tre applicazioni richieste ci devono essere
-  for b in usr/bin/librewolf usr/bin/nemo usr/bin/konsole; do
+  for b in usr/bin/firefox-esr usr/bin/nemo usr/bin/konsole; do
     if has_path "$b"; then ok "${b##*/} presente"; else ko "${b##*/} assente"; fi
   done
-  for d in usr/local/share/applications/librewolf.desktop usr/share/applications/nemo.desktop \
+  for d in usr/share/applications/firefox-esr.desktop usr/share/applications/nemo.desktop \
            usr/share/applications/org.kde.konsole.desktop; do
     if has_path "$d"; then ok "voce di menu ${d##*/}"; else ko "voce di menu ${d##*/} assente"; fi
+  done
+  for b in usr/bin/librewolf usr/share/librewolf usr/local/share/applications/librewolf.desktop; do
+    if has_path "$b"; then ko "${b##*/} presente: residuo di LibreWolf nel sistema"; else ok "${b##*/} assente (nessun residuo LibreWolf)"; fi
   done
   # Nemo: i backend GVFS devono essere nell'immagine, altrimenti network:///,
   # smb:// e sftp:// restano non supportati.
@@ -242,7 +245,7 @@ if [ -f "$SQUASH" ]; then
   # ... e nessun doppione delle stesse funzioni
   for b in usr/bin/thunar usr/bin/xfce4-terminal usr/bin/mousepad usr/bin/file-roller \
            usr/bin/gparted usr/bin/git usr/bin/htop usr/bin/xfce4-screenshooter \
-           usr/bin/xfce4-appfinder usr/bin/blueman-manager usr/bin/firefox-esr; do
+           usr/bin/xfce4-appfinder usr/bin/blueman-manager usr/bin/librewolf; do
     if has_path "$b"; then ko "${b##*/} presente: non deve essere nel sistema minimale"; else ok "${b##*/} assente (nessun doppione)"; fi
   done
   if grep -q 'lib/firmware/ath12k' "$SQLIST"; then ok "firmware ath12k incluso"; else wa "firmware ath12k non incluso"; fi
@@ -558,6 +561,29 @@ if [ -f "$IMG" ]; then
   [ "$l2" = "NIGHTOS-PERSIST" ] && ok "partizione 2: $t2 LABEL=$l2 (dati)" || ko "partizione 2: LABEL=$l2 (attesa NIGHTOS-PERSIST)"
   [ "$t2" = "ext4" ] && ok "persistenza in ext4 (journal, nessuno swap)" || ko "persistenza: filesystem $t2 (atteso ext4)"
   [ "$l3" = "NIGHTOS-B" ] && ok "partizione 3: $t3 LABEL=$l3 (slot B per gli aggiornamenti)" || ko "partizione 3: LABEL=$l3 (attesa NIGHTOS-B)"
+  # Il firmware UEFI elenca come voci separate le partizioni FAT32 (0x0c)
+  # anche senza EFI/BOOT. Solo p1 ha tipo ESP (0xef) e flag di avvio; p3 e'
+  # FAT32 come filesystem ma tipo MBR 0x83 (Linux), cosi' la chiavetta compare
+  # una sola volta nel menu di avvio. GRUB e il kernel leggono il filesystem.
+  p1type=$(od -A n -t x1 -j 450 -N 1 "$IMG" | tr -d ' \n')
+  p1boot=$(od -A n -t x1 -j 446 -N 1 "$IMG" | tr -d ' \n')
+  p3type=$(od -A n -t x1 -j 482 -N 1 "$IMG" | tr -d ' \n')
+  p3boot=$(od -A n -t x1 -j 478 -N 1 "$IMG" | tr -d ' \n')
+  if [ "$p1type" = "ef" ] && [ "$p1boot" = "80" ]; then
+    ok "partizione 1: tipo MBR 0xef (ESP) con flag di avvio (unica partizione di avvio)"
+  else
+    ko "partizione 1: tipo MBR 0x$p1type flag 0x$p1boot (attesi 0xef e 0x80)"
+  fi
+  if [ "$p3type" = "83" ] && [ "$p3boot" = "00" ]; then
+    ok "partizione 3: tipo MBR 0x83 non avviabile per il firmware (FAT32 per GRUB)"
+  else
+    ko "partizione 3: tipo MBR 0x$p3type flag 0x$p3boot (attesi 0x83 e 0x00)"
+  fi
+  if mdir -b -i "$IMG@@$OFF3" ::/EFI/BOOT/BOOTX64.EFI >/dev/null 2>&1; then
+    ko "partizione 3 espone EFI/BOOT/BOOTX64.EFI: il firmware mostrerebbe una seconda voce"
+  else
+    ok "partizione 3 senza percorso EFI (nessuna seconda voce di avvio)"
+  fi
   # le FAT devono essere limitate alla propria partizione (mformat -T): se no,
   # il filesystem sborda e sovrascrive la partizione successiva
   fs_sec=$(LC_ALL=C minfo -i "$IMG@@$OFF1" 2>/dev/null | sed -n 's/.*-T \([0-9]*\).*/\1/p')
@@ -1581,7 +1607,7 @@ else
   ko "artefatto USB predefinito: scrittura.sh='$DEFAULT_USB_ARTIFACT' write-usb.sh='$usb_default' (atteso image)"
 fi
 # Guardie in /usr/local/bin: precedono i binari Debian nel PATH e non li sostituiscono.
-for f in xfce4-session-logout librewolf; do
+for f in xfce4-session-logout; do
   if [ -x "$ROOTFS/usr/local/bin/$f" ] && [ ! -L "$ROOTFS/usr/local/bin/$f" ]; then
     ok "guardia installata: /usr/local/bin/$f"
   else
@@ -1619,19 +1645,11 @@ if [ ! -e "$ROOTFS/usr/local/bin/xflock4" ]; then
 else
   ko "blocco della sessione: wrapper xflock4 residuo da una versione precedente"
 fi
-if grep -qs 'parentlock' "$ROOTFS/usr/local/bin/librewolf" 2>/dev/null && \
-   ! grep -qs 'rm -rf.*\.librewolf' "$ROOTFS/usr/local/bin/librewolf" 2>/dev/null; then
-  ok "LibreWolf: lock orfani rimossi senza toccare il profilo"
+if [ ! -e "$ROOTFS/usr/local/bin/librewolf" ] && \
+   [ ! -e "$ROOTFS/usr/share/nightos/wrappers/librewolf" ]; then
+  ok "LibreWolf: wrapper e copia di riferimento rimossi"
 else
-  ko "LibreWolf: gestione dei lock di profilo assente o distruttiva"
-fi
-# Il lock di serializzazione deve essere chiuso prima di exec: se resta aperto
-# lo eredita il browser e ogni avvio successivo aspetta il timeout di flock
-# (avvii lenti o che sembrano non partire).
-if grep -qs 'exec 9>&-' "$ROOTFS/usr/local/bin/librewolf" 2>/dev/null; then
-  ok "LibreWolf: lock di avvio rilasciato prima di exec (nessuna attesa al secondo avvio)"
-else
-  ko "LibreWolf: il lock di avvio resta aperto nel browser"
+  ko "LibreWolf: wrapper ancora presente in /usr/local/bin"
 fi
 if [ -x "$ROOTFS/usr/local/sbin/nightos-selftest" ]; then
   ok "nightos-selftest installato"
@@ -1904,72 +1922,64 @@ else
   ko "nightos-gpu scrive o modifica il sistema"
 fi
 
-hdr "Browser predefinito (LibreWolf)"
-if dpkg-query --root="$ROOTFS" -W -f='${Status}' librewolf 2>/dev/null | grep -q 'install ok installed'; then
-  ok "librewolf installato ($(dpkg-query --root="$ROOTFS" -W -f='${Version}' librewolf 2>/dev/null))"
-else
-  ko "librewolf non installato"
-fi
+hdr "Browser predefinito (Firefox ESR)"
 if dpkg-query --root="$ROOTFS" -W -f='${Status}' firefox-esr 2>/dev/null | grep -q 'install ok installed'; then
-  ko "firefox-esr ancora installato: due browser configurati"
+  ok "firefox-esr installato ($(dpkg-query --root="$ROOTFS" -W -f='${Version}' firefox-esr 2>/dev/null))"
 else
-  ok "firefox-esr assente (un solo browser nel sistema)"
+  ko "firefox-esr non installato"
+fi
+if dpkg-query --root="$ROOTFS" -W -f='${Status}' librewolf 2>/dev/null | grep -q 'install ok installed'; then
+  ko "librewolf ancora installato: due browser configurati"
+else
+  ok "librewolf disinstallato (un solo browser nel sistema)"
+fi
+if [ -x "$ROOTFS/usr/bin/firefox-esr" ] && [ -x "$ROOTFS/usr/lib/firefox-esr/firefox-esr" ]; then
+  ok "binario Firefox ESR presente (/usr/bin/firefox-esr)"
+else
+  ko "binario Firefox ESR assente"
+fi
+# LibreWolf non deve lasciare residui: pacchetto, repository, chiave, pin,
+# guardia, launcher o file applicativi. Un residuo ricreerebbe voci o errori apt.
+if [ ! -e "$ROOTFS/usr/share/librewolf" ] && \
+   [ ! -e "$ROOTFS/usr/local/bin/librewolf" ] && \
+   [ ! -e "$ROOTFS/usr/share/nightos/wrappers/librewolf" ] && \
+   [ ! -e "$ROOTFS/usr/local/share/applications/librewolf.desktop" ] && \
+   [ ! -e "$ROOTFS/etc/apt/sources.list.d/librewolf.sources" ] && \
+   [ ! -e "$ROOTFS/etc/apt/preferences.d/librewolf.pref" ] && \
+   [ ! -e "$ROOTFS/etc/apt/keyrings/librewolf.gpg" ] && \
+   ! grep -rqs 'librewolf' "$ROOTFS/etc/apt" "$ROOTFS/usr/local/share/applications" 2>/dev/null; then
+  ok "nessun residuo di LibreWolf (file, repository, chiave, launcher)"
+else
+  ko "residui di LibreWolf ancora presenti nel rootfs"
 fi
 # La catena di update-alternatives si legge a mano: i collegamenti sono
 # assoluti (/etc/alternatives/...) e readlink -f li risolverebbe sull'host.
 wwb=$(readlink "$ROOTFS/usr/bin/x-www-browser" 2>/dev/null || true)
 if [ "$wwb" = "/etc/alternatives/x-www-browser" ] && \
-   [ "$(readlink "$ROOTFS$wwb" 2>/dev/null || true)" = "/usr/bin/librewolf" ]; then
-  ok "alternativa x-www-browser: LibreWolf"
+   [ "$(readlink "$ROOTFS$wwb" 2>/dev/null || true)" = "/usr/bin/firefox-esr" ]; then
+  ok "alternativa x-www-browser: Firefox ESR"
 else
-  ko "alternativa x-www-browser non indirizzata a LibreWolf (${wwb:-assente})"
+  ko "alternativa x-www-browser non indirizzata a Firefox ESR (${wwb:-assente})"
 fi
-if grep -qs '^x-scheme-handler/http=librewolf.desktop' "$ROOTFS/etc/xdg/mimeapps.list" 2>/dev/null && \
-   grep -qs '^x-scheme-handler/https=librewolf.desktop' "$ROOTFS/etc/xdg/mimeapps.list" 2>/dev/null; then
-  ok "associazioni di sistema: HTTP e HTTPS aperti con LibreWolf"
+if grep -qs '^x-scheme-handler/http=firefox-esr.desktop' "$ROOTFS/etc/xdg/mimeapps.list" 2>/dev/null && \
+   grep -qs '^x-scheme-handler/https=firefox-esr.desktop' "$ROOTFS/etc/xdg/mimeapps.list" 2>/dev/null && \
+   grep -qs '^text/html=firefox-esr.desktop' "$ROOTFS/etc/xdg/mimeapps.list" 2>/dev/null; then
+  ok "associazioni di sistema: HTTP, HTTPS e HTML aperti con Firefox ESR"
 else
-  ko "associazioni HTTP/HTTPS non indirizzate a LibreWolf"
+  ko "associazioni HTTP/HTTPS/HTML non indirizzate a Firefox ESR"
 fi
-if grep -qs '^Exec=librewolf %u' "$ROOTFS/usr/local/share/applications/librewolf.desktop" 2>/dev/null; then
-  ok "launcher del browser: passa dalla guardia /usr/local/bin/librewolf"
+ffexec=$(sed -n 's/^Exec=//p' "$ROOTFS/usr/share/applications/firefox-esr.desktop" 2>/dev/null | head -1)
+ffbin=${ffexec%% *}
+if [ -n "$ffbin" ] && [ -x "$ROOTFS$ffbin" ]; then
+  ok "launcher Firefox ESR valido nel menu applicazioni ($ffbin)"
 else
-  ko "launcher del browser senza guardia (Exec con percorso assoluto)"
+  ko "launcher Firefox ESR assente o non valido"
 fi
-if grep -qs 'librewolf.desktop' "$ROOTFS/etc/xdg/xfce4/xfconf/xfce-perchannel-xml/xfce4-panel.xml" 2>/dev/null && \
-   ! grep -qs 'firefox' "$ROOTFS/etc/xdg/xfce4/xfconf/xfce-perchannel-xml/xfce4-panel.xml" 2>/dev/null; then
-  ok "pannello: il launcher del browser e' LibreWolf"
+if grep -qs 'firefox-esr.desktop' "$ROOTFS/etc/xdg/xfce4/xfconf/xfce-perchannel-xml/xfce4-panel.xml" 2>/dev/null && \
+   ! grep -qs 'librewolf' "$ROOTFS/etc/xdg/xfce4/xfconf/xfce-perchannel-xml/xfce4-panel.xml" 2>/dev/null; then
+  ok "pannello: il launcher del browser e' Firefox ESR"
 else
-  ko "pannello: launcher del browser non aggiornato a LibreWolf"
-fi
-# La chiave non e' nel progetto: viene scaricata in fase di build e accettata
-# solo se l'impronta corrisponde (controllo qui sotto). Un file di chiave nel
-# progetto sarebbe un blob binario che invecchia in silenzio.
-if [ -s "$ROOTFS/etc/apt/keyrings/librewolf.gpg" ] && \
-   [ ! -e "$PROJECT_DIR/config/system/apt/librewolf.gpg" ]; then
-  ok "chiave del repository LibreWolf: scaricata in build, nessuna copia nel progetto"
-elif [ -e "$PROJECT_DIR/config/system/apt/librewolf.gpg" ]; then
-  ko "chiave del repository LibreWolf ancora committata nel progetto"
-else
-  ko "chiave del repository LibreWolf assente nel rootfs"
-fi
-if grep -qs '^URIs: https://repo.librewolf.net$' "$ROOTFS/etc/apt/sources.list.d/librewolf.sources" 2>/dev/null && \
-   grep -qs '^Signed-By: /etc/apt/keyrings/librewolf.gpg$' "$ROOTFS/etc/apt/sources.list.d/librewolf.sources" 2>/dev/null; then
-  ok "sorgente APT del browser firmata con la chiave del progetto"
-else
-  ko "sorgente APT del browser assente o non firmata"
-fi
-if grep -qs '^Pin-Priority: 1001$' "$ROOTFS/etc/apt/preferences.d/librewolf.pref" 2>/dev/null && \
-   grep -qs '^Package: librewolf$' "$ROOTFS/etc/apt/preferences.d/librewolf.pref" 2>/dev/null; then
-  ok "pin del browser limitato al solo pacchetto librewolf"
-else
-  ko "pin del repository del browser assente o non limitato a librewolf"
-fi
-if command -v gpg >/dev/null 2>&1 && \
-   gpg --show-keys --with-fingerprint "$ROOTFS/etc/apt/keyrings/librewolf.gpg" 2>/dev/null \
-     | tr -d ' ' | grep -qs '662E3CDD6FE329002D0CA5BB40339DD82B12EF16'; then
-  ok "chiave del browser: impronta 662E3CDD...2B12EF16 (attesa)"
-else
-  wa "impronta della chiave del browser non verificabile"
+  ko "pannello: launcher del browser non aggiornato a Firefox ESR"
 fi
 
 hdr "Suite office (LibreOffice)"
@@ -2340,12 +2350,12 @@ if find "$ROOTFS/usr/lib/x86_64-linux-gnu/dri" -maxdepth 1 -name '*_drv_video.so
 else
   ko "nessun driver VA-API installato"
 fi
-if [ -f "$ROOTFS/usr/share/librewolf/defaults/pref/nightos-vaapi.js" ] && \
+if [ -f "$ROOTFS/usr/lib/firefox-esr/defaults/pref/nightos-vaapi.js" ] && \
    grep -q 'media.ffmpeg.vaapi.enabled", true' \
-     "$ROOTFS/usr/share/librewolf/defaults/pref/nightos-vaapi.js" 2>/dev/null; then
-  ok "LibreWolf: pref VA-API attiva"
+     "$ROOTFS/usr/lib/firefox-esr/defaults/pref/nightos-vaapi.js" 2>/dev/null; then
+  ok "Firefox ESR: pref VA-API attiva"
 else
-  ko "LibreWolf: pref VA-API assente o non attiva"
+  ko "Firefox ESR: pref VA-API assente o non attiva"
 fi
 if [ -f "$ROOTFS/usr/share/nightos/initramfs/shutdown" ] && \
    grep -q 'mount -t tmpfs -o mode=0755,size=16M tmpfs /newroot/run/initramfs' "$ROOTFS/usr/share/nightos/initramfs/init" 2>/dev/null && \
@@ -2388,6 +2398,29 @@ if [ -f "$ISO" ] && command -v xorriso >/dev/null 2>&1; then
   fi
   printf '%s\n' "$AREA" | grep -q 'System area summary: MBR' \
     && ok "ISO con MBR ibrido" || ko "ISO senza MBR ibrido"
+  if python3 - "$ISO" <<'PY'
+import os, struct, sys
+p = sys.argv[1]
+sectors = os.path.getsize(p) // 512
+with open(p, 'rb') as f:
+    m = f.read(512)
+e = [m[446 + i * 16:462 + i * 16] for i in range(4) if m[446 + i * 16 + 4]]
+sys.exit(0 if len(e) == 1 and e[0][0] == 0x80 and e[0][4] == 0x17 and \
+         struct.unpack('<II', e[0][8:16]) == (0, sectors) else 1)
+PY
+  then
+    ok "ISO: una sola partizione MBR ISO9660 attiva (tipo 0x17, inizio 0)"
+  else
+    ko "ISO: partizione MBR ISO9660 mancante o non corretta"
+  fi
+  ET_BIOS_LBA=$(printf '%s\n' "$ET" | awk '/^El Torito boot img/ && /BIOS/ {print $NF; exit}')
+  MBR_TARGET=$(od -An -tu4 -j 432 -N 4 "$ISO" 2>/dev/null | tr -d ' \n')
+  if [ -n "$ET_BIOS_LBA" ] && [ -n "$MBR_TARGET" ] && \
+     [ "$MBR_TARGET" -eq $(( ET_BIOS_LBA * 4 + 4 )) ]; then
+    ok "ISO: MBR GRUB2 punta al core BIOS (LBA+4)"
+  else
+    ko "ISO: MBR GRUB2 non punta al core BIOS (BIOS da USB non avviabile)"
+  fi
   printf '%s\n' "$ET" | grep -q 'BIOS' && ok "El Torito BIOS presente" || ko "El Torito BIOS assente"
   printf '%s\n' "$ET" | grep -q 'UEFI' && ok "El Torito UEFI presente" || ko "El Torito UEFI assente"
   EFI_TMP=$(mktemp -d)
@@ -2416,15 +2449,16 @@ else
 fi
 if grep -qs '<Filename>org.kde.konsole.desktop</Filename>' "$ROOTFS/etc/xdg/menus/xfce-applications.menu" && \
    grep -qs '<Filename>nemo.desktop</Filename>' "$ROOTFS/etc/xdg/menus/xfce-applications.menu" && \
-   grep -qs '<Filename>librewolf.desktop</Filename>' "$ROOTFS/etc/xdg/menus/xfce-applications.menu"; then
-  ok "menu principale: Konsole, Nemo e LibreWolf avviati direttamente"
+   grep -qs '<Filename>firefox-esr.desktop</Filename>' "$ROOTFS/etc/xdg/menus/xfce-applications.menu" && \
+   ! grep -qs 'librewolf' "$ROOTFS/etc/xdg/menus/xfce-applications.menu"; then
+  ok "menu principale: Konsole, Nemo e Firefox ESR avviati direttamente"
 else
-  ko "menu principale: launcher diretti mancanti"
+  ko "menu principale: launcher diretti mancanti o residui LibreWolf"
 fi
 if grep -qx 'TerminalEmulator=debian-x-terminal-emulator' "$ROOTFS/etc/xdg/xfce4/helpers.rc" 2>/dev/null && \
    grep -qx 'FileManager=nightos-nemo' "$ROOTFS/etc/xdg/xfce4/helpers.rc" 2>/dev/null && \
    grep -qx 'WebBrowser=debian-sensible-browser' "$ROOTFS/etc/xdg/xfce4/helpers.rc" 2>/dev/null; then
-  ok "helper XFCE validi: Konsole, Nemo e LibreWolf"
+  ok "helper XFCE validi: Konsole, Nemo e Firefox ESR"
 else
   ko "helper XFCE non validi o non allineati alle applicazioni NightOS"
 fi
@@ -2436,8 +2470,8 @@ else
   ko "helper Nemo assente: il file manager aprirebbe un dialogo vuoto"
 fi
 if [ "$(readlink "$ROOTFS/etc/alternatives/x-terminal-emulator" 2>/dev/null)" = "/usr/bin/konsole" ] && \
-   [ "$(readlink "$ROOTFS/etc/alternatives/x-www-browser" 2>/dev/null)" = "/usr/bin/librewolf" ]; then
-  ok "alternative: x-terminal-emulator -> Konsole, x-www-browser -> LibreWolf"
+   [ "$(readlink "$ROOTFS/etc/alternatives/x-www-browser" 2>/dev/null)" = "/usr/bin/firefox-esr" ]; then
+  ok "alternative: x-terminal-emulator -> Konsole, x-www-browser -> Firefox ESR"
 else
   ko "alternative non allineati: gli helper aprirebbero applicazioni sbagliate"
 fi
@@ -2498,10 +2532,10 @@ fi
 hdr "Riproducibilità e integrazione"
 if grep -qs 'snapshot.debian.org/archive/debian/20261205T000000Z' "$PROJECT_DIR/config/build.conf" && \
    grep -qs '^SOURCE_DATE_EPOCH=' "$PROJECT_DIR/config/build.conf" && \
-   grep -qs '^LIBREWOLF_VERSION=' "$PROJECT_DIR/config/build.conf"; then
-  ok "build: mirror Debian fissato, data e versione browser fissate"
+   ! grep -qs 'librewolf' "$PROJECT_DIR/config/build.conf"; then
+  ok "build: mirror Debian fissato, data fissata e nessun repository browser esterno"
 else
-  ko "build: sorgenti o versioni non fissate"
+  ko "build: sorgenti o versioni non fissate, o residui LibreWolf"
 fi
 if grep -qs 'cpio --null --reproducible' "$PROJECT_DIR/scripts/mk-initramfs.sh" && \
    grep -qs -- '-repro-time' "$PROJECT_DIR/scripts/build.sh" && \

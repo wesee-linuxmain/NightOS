@@ -24,7 +24,7 @@
         <Separator/>
         <Filename>org.kde.konsole.desktop</Filename>
         <Filename>nemo.desktop</Filename>
-        <Filename>librewolf.desktop</Filename>
+        <Filename>firefox-esr.desktop</Filename>
         <Separator/>
         <Menuname>Settings</Menuname>
         <Separator/>

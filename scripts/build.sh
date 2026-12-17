@@ -25,7 +25,7 @@ fi
 # configurazione centrale: suite, mirror, area di lavoro, nomi degli artefatti
 . "$PROJECT_DIR/scripts/lib/config.sh"
 nightos_config_load || { printf 'build: configurazione centrale non valida\n' >&2; exit 1; }
-export SOURCE_DATE_EPOCH NIGHTOS_SOURCE_DATE LIBREWOLF_VERSION
+export SOURCE_DATE_EPOCH NIGHTOS_SOURCE_DATE
 
 ROOTFS="$BUILD_ROOT/rootfs"
 INPUTS="$BUILD_ROOT/inputs"
@@ -134,7 +134,6 @@ phase_configure() {
   stage_inputs
   BUILD_ROOT="$BUILD_ROOT" NIGHTOS_VERSION="$NIGHTOS_VERSION" \
     NIGHTOS_SOURCE_DATE="$NIGHTOS_SOURCE_DATE" SOURCE_DATE_EPOCH="$SOURCE_DATE_EPOCH" \
-    LIBREWOLF_VERSION="$LIBREWOLF_VERSION" \
     "$NS" bash "$INPUTS/apply-config.sh" 2>&1 | tee "$LOGDIR/configure.log"
   log "configurazione completata"
 }

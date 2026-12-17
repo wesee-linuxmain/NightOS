@@ -81,20 +81,6 @@ choose_language() {
     say ""
 }
 
-write_xorg_keyboard() {
-    install -d -m 0755 /etc/X11/xorg.conf.d
-    cat > /etc/X11/xorg.conf.d/00-keyboard.conf <<EOF
-Section "InputClass"
-    Identifier "system-keyboard"
-    MatchIsKeyboard "on"
-    Option "XkbModel" "pc105"
-    Option "XkbLayout" "$1"
-    Option "XkbVariant" ""
-    Option "XkbOptions" "$2"
-EndSection
-EOF
-}
-
 apply_language() {
     local loc kb
     # Layout italiano predefinito anche quando l'interfaccia e' in inglese:
@@ -119,7 +105,11 @@ XKBVARIANT=""
 XKBOPTIONS="$kb_opts"
 BACKSPACE="guess"
 EOF
-    write_xorg_keyboard "$kb" "$kb_opts"
+    # Xorg/LightDM: nightos-keyboard rigenera 00-keyboard.conf dallo stesso
+    # /etc/default/keyboard, senza una seconda copia del file in questo script.
+    if [ -x /usr/local/sbin/nightos-keyboard ]; then
+        /usr/local/sbin/nightos-keyboard >/dev/null 2>&1 || true
+    fi
 
     # marcatore sul root della partizione persistente: il menu GRUB lo legge
     # per mostrare le voci nella stessa lingua (non c'e' sessione, li').

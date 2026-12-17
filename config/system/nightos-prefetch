@@ -92,7 +92,7 @@ full() {
            status=none 2>/dev/null || return 1
         pos=$((pos + CHUNK_MB * 1024 * 1024))
         # ~32 MB/s per default: la lettura resta in background e il profilo
-        # LibreWolf sulla stessa chiavetta non viene messo in attesa.
+        # Firefox sulla stessa chiavetta non viene messo in attesa.
         if [ "$RATE_MBPS" -gt 0 ]; then
             delay=$(( CHUNK_MB / RATE_MBPS ))
             [ "$delay" -gt 0 ] && sleep "$delay"

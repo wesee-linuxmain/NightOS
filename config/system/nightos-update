@@ -184,7 +184,7 @@ backup_state() {
 # scritto qui e i comandi aggiunti dopo restavano fuori).
 COMPONENTS=$(cd "$BASE/components" 2>/dev/null && ls -1 nightos-* 2>/dev/null | tr '\n' ' ')
 ETC_COMPONENTS=$(cd "$BASE/etc" 2>/dev/null && find . -type f -printf '%P\n' | sort | tr '\n' ' ')
-# guardie installate in /usr/local/bin (lock di LibreWolf, spegnimento XFCE)
+# guardie installate in /usr/local/bin (spegnimento XFCE)
 BIN_COMPONENTS=$(cd "$BASE/wrappers" 2>/dev/null && ls -1 2>/dev/null | tr '\n' ' ')
 # librerie condivise dei comandi (percorsi, etichette, initramfs): una copia
 # per file in /usr/local/lib/nightos, sorgente in config/system/lib/

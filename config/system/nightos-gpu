@@ -24,7 +24,6 @@ case "${1:-}" in
     *) echo "ERROR: unknown option: $1" >&2; exit 2 ;;
 esac
 
-hdr()   { printf '\n== %s ==\n' "$*"; }
 field() { printf '  %-20s %s\n' "$1" "$2"; }
 first() { sed -n '1p'; }
 
@@ -92,7 +91,7 @@ fi
 # ------------------------------------------------------------- report
 printf "$(n_ 'NightOS GPU - %s\n')" "$(date -Is)"
 
-hdr "$(n_ 'Devices')"
+nightos_section "$(n_ 'Devices')"
 if nightos_have lspci; then
     devs=$(lspci -nnk 2>/dev/null | grep -A3 -iE 'vga compatible controller|3d controller|display controller')
     if [ -n "$devs" ]; then
@@ -105,19 +104,19 @@ else
 fi
 gpu_ids=$(lspci -nn 2>/dev/null | grep -iE 'vga compatible controller|3d controller|display controller')
 
-hdr "$(n_ 'Driver and DRM nodes')"
+nightos_section "$(n_ 'Driver and DRM nodes')"
 field "$(n_ 'KMS driver')" "${drm_driver:-$(n_ 'none')}"
 field "$(n_ '/dev/dri nodes')" "${drm_cards:-$(n_ 'none')}"
 field "$(n_ 'render node')" "$(n_ "$render_node")"
 field "$(n_ 'session type')" "${session_type:-$(n_ 'unknown')}"
 
-hdr "Rendering (Mesa)"
+nightos_section "Rendering (Mesa)"
 field "$(n_ 'vendor')" "${gl_vendor:-$(n_ 'not available')}"
 field "$(n_ 'renderer')" "${gl_renderer:-$(n_ 'not available')}"
 field "$(n_ 'OpenGL')" "${gl_version:-$(n_ 'not available')}"
 field "$(n_ 'acceleration')" "$accel"
 
-hdr "$(n_ 'GPU firmware')"
+nightos_section "$(n_ 'GPU firmware')"
 found_vendor=no
 for spec in "intel:i915 xe" "amd:amdgpu radeon" "nvidia:nvidia"; do
     vendor=${spec%%:*}
@@ -143,7 +142,7 @@ else
     field "$(n_ 'kernel errors')" "$(n_ 'dmesg not readable without privileges')"
 fi
 
-hdr "$(n_ 'Result')"
+nightos_section "$(n_ 'Result')"
 case "$state" in
     hardware)
         printf "$(n_ '  hardware acceleration active (driver %s).\n')" "$drm_driver" ;;

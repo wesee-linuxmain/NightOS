@@ -19,8 +19,7 @@ fi
 NIGHTOS_VERSION="${NIGHTOS_VERSION:?manca NIGHTOS_VERSION in config/build.conf}"
 NIGHTOS_SOURCE_DATE="${NIGHTOS_SOURCE_DATE:-2026-12-05T00:00:00Z}"
 SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-1796428800}"
-LIBREWOLF_VERSION="${LIBREWOLF_VERSION:-161.0-1}"
-export NIGHTOS_SOURCE_DATE SOURCE_DATE_EPOCH LIBREWOLF_VERSION
+export NIGHTOS_SOURCE_DATE SOURCE_DATE_EPOCH
 
 [ -d "$ROOTFS/etc" ] || { printf 'apply-config: rootfs assente (%s)\n' "$ROOTFS" >&2; exit 1; }
 [ -d "$INPUTS/config" ] || { printf 'apply-config: input assenti (%s)\n' "$INPUTS" >&2; exit 1; }
@@ -40,7 +39,7 @@ mkdir -p "$CONFIG_DIR"
 cp -a "$INPUTS/config/." "$CONFIG_DIR/"
 install -m 0755 "$INPUTS/configure-rootfs.sh" "$CONFIG_DIR/configure-rootfs.sh"
 
-# risoluzione dei nomi per apt/LibreWolf durante la configurazione
+# risoluzione dei nomi per apt durante la configurazione
 if [ -r /etc/resolv.conf ]; then
   cp -L /etc/resolv.conf "$ROOTFS/etc/resolv.conf"
 fi
@@ -56,5 +55,5 @@ chroot "$ROOTFS" /usr/bin/env -i \
   PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
   HOME=/root TERM=dumb LC_ALL=C DEBIAN_FRONTEND=noninteractive \
   NIGHTOS_VERSION="$NIGHTOS_VERSION" NIGHTOS_SOURCE_DATE="$NIGHTOS_SOURCE_DATE" \
-  SOURCE_DATE_EPOCH="$SOURCE_DATE_EPOCH" LIBREWOLF_VERSION="$LIBREWOLF_VERSION" \
+  SOURCE_DATE_EPOCH="$SOURCE_DATE_EPOCH" \
   /bin/bash /tmp/nightos-config/configure-rootfs.sh /tmp/nightos-config

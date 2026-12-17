@@ -9,12 +9,42 @@ CONFIG="${1:-/tmp/nightos-config}"
 # legge da config/build.conf: nessun valore duplicato nel chroot.
 NIGHTOS_VERSION="${NIGHTOS_VERSION:?NIGHTOS_VERSION non impostata}"
 NIGHTOS_SOURCE_DATE="${NIGHTOS_SOURCE_DATE:-2026-12-05T00:00:00Z}"
-LIBREWOLF_VERSION="${LIBREWOLF_VERSION:-161.0-1}"
 SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-1796428800}"
-export NIGHTOS_SOURCE_DATE LIBREWOLF_VERSION SOURCE_DATE_EPOCH
+export NIGHTOS_SOURCE_DATE SOURCE_DATE_EPOCH
 export DEBIAN_FRONTEND=noninteractive
 export LC_ALL=C
 log() { printf '\033[1;36m[configure]\033[0m %s\n' "$*"; }
+
+# Nelle build in user namespace (unshare -r) apt non puo' passare all'utente
+# _apt (setgroups non consentito): il sandbox resta root, come nel chroot reale.
+APT_NO_SANDBOX=(-o APT::Sandbox::User=root)
+
+# ensure_packages ETICHETTA LISTA: installa in un solo passaggio i pacchetti
+# mancanti elencati in LISTA (formato config/system/packages.list).
+# Sostituisce le copie degli elenchi che erano duplicate in questo script per i
+# rootfs gia' creati: packages.list resta l'unica sorgente.
+ensure_packages() {
+  local label="$1" list="$2" p _status
+  local -a wanted=() missing=()
+  local -A installed=()
+  [ -r "$list" ] || { echo "ERRORE: elenco pacchetti non trovato ($list)" >&2; exit 1; }
+  while IFS=$'\t' read -r p _status; do
+    if [ "$_status" = "install ok installed" ]; then installed[$p]=1; fi
+  done < <(dpkg-query -W -f='${Package}\t${Status}\n' 2>/dev/null || true)
+  mapfile -t wanted < <(sed 's/#.*//' "$list" | tr -s '[:space:]' '\n' | grep -v '^$')
+  for p in "${wanted[@]}"; do
+    [ -n "${installed[$p]:-}" ] || missing+=("$p")
+  done
+  if [ "${#missing[@]}" -eq 0 ]; then
+    log "  $label: gia' installati (${#wanted[@]} pacchetti)"
+    return 0
+  fi
+  log "  $label: da installare: ${missing[*]}"
+  apt-get "${APT_NO_SANDBOX[@]}" update -qq \
+    || { echo "ERRORE: indici APT non aggiornabili ($label)" >&2; exit 1; }
+  apt-get "${APT_NO_SANDBOX[@]}" install -y --no-install-recommends "${missing[@]}" \
+    || { echo "ERRORE: installazione di pacchetti mancanti non riuscita ($label)" >&2; exit 1; }
+}
 
 [ -d "$CONFIG" ] || { echo "ERRORE: $CONFIG non trovato" >&2; exit 1; }
 
@@ -31,24 +61,11 @@ log "rimozione del meta-pacchetto cinnamon e delle sue dipendenze orfane"
 # richiesto da nessun componente: la sessione e' XFCE. Con lui se ne vanno ~160
 # pacchetti automatici rimasti senza utilizzatori (~300 MiB installati); apt
 # decide l'insieme dai dati di dpkg, non da una lista scritta a mano.
-apt-get purge -y cinnamon >/dev/null 2>&1 || true
-apt-get autoremove -y --purge >/dev/null 2>&1 || true
+apt-get "${APT_NO_SANDBOX[@]}" purge -y cinnamon >/dev/null 2>&1 || true
+apt-get "${APT_NO_SANDBOX[@]}" autoremove -y --purge >/dev/null 2>&1 || true
 
-log "pacchetti di supporto: SFTP, VA-API Intel precedente, manuali"
-EXTRA_PKGS="openssh-client i965-va-driver man-db"
-extra_missing=""
-for p in $EXTRA_PKGS; do
-  dpkg-query -W -f='${Status}' "$p" 2>/dev/null | grep -q 'install ok installed' \
-    || extra_missing="$extra_missing $p"
-done
-if [ -n "$extra_missing" ]; then
-  log "  da installare:$extra_missing"
-  apt-get update -qq || { echo "ERRORE: indici APT non aggiornabili (pacchetti di supporto)" >&2; exit 1; }
-  apt-get install -y --no-install-recommends $EXTRA_PKGS \
-    || { echo "ERRORE: installazione dei pacchetti di supporto non riuscita" >&2; exit 1; }
-else
-  log "  gia' installati"
-fi
+log "verifica dei pacchetti del rootfs (config/system/packages.list)"
+ensure_packages "rootfs" "$CONFIG/packages.list"
 
 log "locale: inglese predefinito, italiano selezionabile al primo avvio"
 # Entrambi i locale sono generati: il primo avvio sceglie la lingua e deve
@@ -353,28 +370,22 @@ EOF
 log "guardie di avvio applicazioni (/usr/local/bin)"
 # Precedono i binari Debian nel PATH: nessun file del pacchetto viene sostituito.
 #  - xfce4-session-logout: una sola richiesta di uscita/spegnimento alla volta
-#  - librewolf: rimuove i lock di profilo orfani senza toccare il profilo
 # Il blocco della sessione non ha una guardia: lo esegue light-locker, chiamato
 # da LockCommand nella configurazione di xfce4-session (meccanismo nativo).
 # Ogni file di wrappers/ viene installato col proprio nome: nessun elenco da
 # aggiornare quando se ne aggiunge uno.
 install -d -m 0755 /usr/local/bin /usr/local/share/applications /usr/share/nightos/wrappers
-# guardia della versione precedente: il binario non esiste piu' (Firefox e'
-# stato sostituito da LibreWolf), quindi la copia va rimossa anche da un
-# rootfs gia' configurato, prima che il manifest ne registri l'hash.
+# residui di guardie delle versioni precedenti: il wrapper del browser e quello
+# di xflock4 non servono piu' (Firefox e' il browser Debian, il blocco lo fa
+# light-locker). Si rimuovono anche da un rootfs gia' configurato.
 rm -f /usr/local/bin/firefox-esr /usr/share/nightos/wrappers/firefox-esr
-# stesso motivo per la vecchia guardia xflock4: ora il blocco lo fa light-locker
+rm -f /usr/local/bin/librewolf /usr/share/nightos/wrappers/librewolf
+rm -f /usr/local/share/applications/librewolf.desktop
 rm -f /usr/local/bin/xflock4 /usr/share/nightos/wrappers/xflock4
 for f in "$CONFIG"/wrappers/*; do
   [ -f "$f" ] || continue
   install -m 0755 "$f" "/usr/local/bin/$(basename "$f")"
   install -m 0755 "$f" "/usr/share/nightos/wrappers/$(basename "$f")"
-done
-# voce di menu del browser: Exec senza percorso assoluto, cosi' passa dalla
-# guardia in /usr/local/bin (il .desktop del pacchetto punta al binario reale)
-for f in "$CONFIG"/applications/*.desktop; do
-  [ -f "$f" ] || continue
-  install -m 0644 "$f" "/usr/local/share/applications/$(basename "$f")"
 done
 
 log "componenti di aggiornamento (copie originali per --repair)"
@@ -656,7 +667,7 @@ EOF
 
 log "motd"
 # Messaggio di accesso alla console: inglese come il resto del sistema. Il
-# desktop (XFCE, Nemo, Konsole, LibreWolf) e' tradotto dai pacchetti Debian e
+# desktop (XFCE, Nemo, Konsole, Firefox ESR) e' tradotto dai pacchetti Debian e
 # segue la lingua scelta; questo file compare solo su un login da console.
 cat > /etc/motd <<'EOF'
 
@@ -693,95 +704,10 @@ ConditionPathExists=/dev/ttyS0
 EOF
 systemctl enable serial-getty@ttyS0.service >/dev/null 2>&1 || true
 
-log "blocco della sessione: light-locker"
-# Il blocco lo esegue light-locker (chiamato da LockCommand in xfce4-session):
-# il greeter di lightdm lasciava attiva la VT della sessione, quindi
-# Ctrl+Alt+F7 riportava al desktop e il blocco era solo apparente.
-# Serve l'installazione esplicita: un rootfs gia' creato non rilegge packages.list.
-if ! dpkg-query -W -f='${Status}' light-locker 2>/dev/null | grep -q 'install ok installed'; then
-  apt-get update -qq || { echo "ERRORE: indici APT non aggiornabili (serve light-locker)" >&2; exit 1; }
-  apt-get install -y --no-install-recommends light-locker \
-    || { echo "ERRORE: installazione di light-locker non riuscita" >&2; exit 1; }
-fi
-
-log "PolicyKit, shim file manager e accelerazione video"
-# Un rootfs gia' creato non rilegge packages.list: questi componenti servono al
-# dialogo di autorizzazione (volume di sistema), allo shim D-Bus di xfdesktop e
-# alla decodifica video VA-API. L'elenco e' lo stesso di packages.list.
-EXTRA_PKGS="mate-polkit gir1.2-gtk-3.0 mesa-va-drivers intel-media-va-driver vainfo"
-extra_missing=""
-for p in $EXTRA_PKGS; do
-  dpkg-query -W -f='${Status}' "$p" 2>/dev/null | grep -q 'install ok installed' \
-    || extra_missing="$extra_missing $p"
-done
-if [ -n "$extra_missing" ]; then
-  log "  da installare:$extra_missing"
-  apt-get update -qq || { echo "ERRORE: indici APT non aggiornabili (servono:$extra_missing)" >&2; exit 1; }
-  apt-get install -y --no-install-recommends $EXTRA_PKGS \
-    || { echo "ERRORE: installazione di$extra_missing non riuscita" >&2; exit 1; }
-else
-  log "  gia' installati: $EXTRA_PKGS"
-fi
-
-log "backend GVFS per SMB/SFTP e network:/// di Nemo"
-# Un rootfs gia' creato non rilegge packages.list. gvfs da solo non include i
-# backend: senza gvfs-backends Nemo non apre network:///, smb:// o sftp://.
-# Non serve un server Samba: il pacchetto contiene solo i client GVFS.
-GVFS_BACKENDS="gvfs-backends"
-if ! dpkg-query -W -f='${Status}' "$GVFS_BACKENDS" 2>/dev/null | grep -q 'install ok installed'; then
-  apt-get update -qq || { echo "ERRORE: indici APT non aggiornabili (serve $GVFS_BACKENDS)" >&2; exit 1; }
-  apt-get install -y --no-install-recommends "$GVFS_BACKENDS" \
-    || { echo "ERRORE: installazione di $GVFS_BACKENDS non riuscita" >&2; exit 1; }
-else
-  log "  gia' installato: $GVFS_BACKENDS"
-fi
-
-log "strumenti per aggiornamenti A/B e migrazione (curl, fdisk, dosfstools)"
-# curl: download HTTPS con ripresa (Range) per il motore di aggiornamento;
-# fdisk/dosfstools: sfdisk e mkfs.vfat usati dalla migrazione A/B. Sono gli
-# unici strumenti aggiunti: niente jq, niente python per la rete.
-UPDATE_TOOLS="curl fdisk dosfstools"
-update_tools_missing=""
-for p in $UPDATE_TOOLS; do
-  dpkg-query -W -f='${Status}' "$p" 2>/dev/null | grep -q 'install ok installed' \
-    || update_tools_missing="$update_tools_missing $p"
-done
-if [ -n "$update_tools_missing" ]; then
-  log "  da installare:$update_tools_missing"
-  apt-get update -qq || { echo "ERRORE: indici APT non aggiornabili (servono:$update_tools_missing)" >&2; exit 1; }
-  apt-get install -y --no-install-recommends $UPDATE_TOOLS \
-    || { echo "ERRORE: installazione di$update_tools_missing non riuscita" >&2; exit 1; }
-fi
-
-log "suite office: LibreOffice (Writer, Calc, Impress, Draw, Base, Math)"
-# Serve l'installazione esplicita: un rootfs gia' creato non rilegge
-# config/system/packages.list. L'elenco e' lo stesso del file, ridotto ai soli
-# pacchetti della suite: le sei applicazioni, il backend GTK3 (dialoghi e tema di
-# XFCE), il motore embedded di Base e le due lingue del sistema (l'inglese e'
-# nativo, l'italiano porta interfaccia, guida e correttore ortografico).
-# Nessun JRE: Base usa Firebird (C++), non HSQLDB che trascinerebbe openjdk.
-OFFICE_PKGS="libreoffice-writer libreoffice-calc libreoffice-impress libreoffice-draw
-libreoffice-base libreoffice-math libreoffice-gtk3 libreoffice-sdbc-firebird
-libreoffice-l10n-it libreoffice-help-it libreoffice-help-en-us
-hunspell-it hunspell-en-us hyphen-it hyphen-en-us"
-office_missing=""
-for p in $OFFICE_PKGS; do
-  dpkg-query -W -f='${Status}' "$p" 2>/dev/null | grep -q 'install ok installed' \
-    || office_missing="$office_missing $p"
-done
-if [ -n "$office_missing" ]; then
-  log "  da installare:$office_missing"
-  apt-get update -qq || { echo "ERRORE: indici APT non aggiornabili (LibreOffice richiede la rete in fase di build)" >&2; exit 1; }
-  # l'elenco e' volutamente senza virgolette: apt vuole i pacchetti separati
-  apt-get install -y --no-install-recommends $OFFICE_PKGS \
-    || { echo "ERRORE: installazione di LibreOffice non riuscita" >&2; exit 1; }
-else
-  log "  gia' installato: $(dpkg-query -W -f='${Version}' libreoffice-writer 2>/dev/null)"
-fi
-# La suite non aggiunge servizi, demoni o voci di avvio automatico: quando le
-# applicazioni sono chiuse non resta nulla in esecuzione (nessun quickstarter).
-
-log "branding XFCE 1.0 (wallpaper, tema, pannello)"
+# I componenti di sessione, PolicyKit, backend GVFS, suite office e strumenti
+# di aggiornamento sono elencati in config/system/packages.list: ensure_packages
+# li ha gia' verificati o installati in un solo passaggio all'inizio.
+log "branding XFCE (wallpaper, tema, pannello)"
 if [ -d "$CONFIG/xfce" ]; then
   install -d -m 0755 /usr/share/backgrounds/nightos
   install -d -m 0755 /etc/xdg/xfce4/xfconf/xfce-perchannel-xml
@@ -822,7 +748,7 @@ if [ -d "$CONFIG/xfce" ]; then
   fi
   # Helper delle applicazioni preferite: i valori Debian di xfce4-helpers
   # puntano a thunderbird, thunar e wrapper non installati. Nemo, Konsole e
-  # LibreWolf sono i programmi predefiniti di NightOS; non c'e' un client mail.
+  # Firefox ESR sono i programmi predefiniti di NightOS; non c'e' un client mail.
   if [ -f "$CONFIG/xfce/helpers.rc" ]; then
     install -d -m 0755 /etc/xdg/xfce4
     if [ -e /etc/xdg/xfce4/helpers.rc ] && \
@@ -910,10 +836,36 @@ WantedBy=multi-user.target
 EOF
 install -m 0644 /etc/systemd/system/nightos-keyboard.service /usr/share/nightos/etc/systemd/system/
 
-log "LibreWolf: decodifica video VA-API"
-if [ -d /usr/share/librewolf ]; then
-  install -d -m 0755 /usr/share/librewolf/defaults/pref
-  install -m 0644 "$CONFIG/librewolf/nightos-vaapi.js" /usr/share/librewolf/defaults/pref/nightos-vaapi.js
+log "browser predefinito: Firefox ESR (pacchetto Debian)"
+# Un solo browser: Firefox ESR arriva dal repository Debian (la versione e'
+# fissata dal mirror snapshot). LibreWolf non e' piu' usato: si rimuovono
+# pacchetto, repository, chiave, pin, guardia e voce di menu anche da un rootfs
+# gia' configurato, cosi' il menu applicazioni resta pulito.
+rm -f /etc/apt/sources.list.d/librewolf.sources \
+      /etc/apt/preferences.d/librewolf.pref \
+      /etc/apt/keyrings/librewolf.gpg
+if dpkg-query -W -f='${Status}' librewolf 2>/dev/null | grep -q 'install ok installed'; then
+  apt-get "${APT_NO_SANDBOX[@]}" purge -y librewolf >/dev/null 2>&1 \
+    || { echo "ERRORE: rimozione di LibreWolf non riuscita" >&2; exit 1; }
+  apt-get "${APT_NO_SANDBOX[@]}" autoremove -y --purge >/dev/null 2>&1 || true
+fi
+rm -rf /usr/share/librewolf
+if dpkg-query -W -f='${Status}' librewolf 2>/dev/null | grep -q 'install ok installed'; then
+  echo "ERRORE: librewolf e' ancora installato" >&2
+  exit 1
+fi
+# firefox-esr e' in config/system/packages.list: se mancava e' stato installato
+# da ensure_packages all'inizio (anche su un rootfs gia' configurato).
+if ! dpkg-query -W -f='${Status}' firefox-esr 2>/dev/null | grep -q 'install ok installed'; then
+  echo "ERRORE: firefox-esr non installato" >&2
+  exit 1
+fi
+log "  Firefox ESR installato: $(dpkg-query -W -f='${Version}' firefox-esr)"
+
+log "Firefox ESR: decodifica video VA-API"
+if [ -d /usr/lib/firefox-esr ]; then
+  install -d -m 0755 /usr/lib/firefox-esr/defaults/pref
+  install -m 0644 "$CONFIG/firefox/nightos-vaapi.js" /usr/lib/firefox-esr/defaults/pref/nightos-vaapi.js
 fi
 
 log "componenti da precaricare (elenco generato solo con i percorsi esistenti)"
@@ -939,7 +891,7 @@ for p in \
   usr/lib/x86_64-linux-gnu/libxfce4ui-2.so.0 \
   usr/bin/xfce4-session usr/bin/xfwm4 usr/bin/xfce4-panel \
   usr/bin/xfsettingsd usr/bin/xfdesktop usr/bin/xfconf-query \
-  usr/bin/konsole usr/bin/nemo usr/share/librewolf/librewolf \
+  usr/bin/konsole usr/bin/nemo usr/lib/firefox-esr/firefox-esr \
   usr/share/backgrounds/nightos/wallpaper.png \
   usr/share/themes/NightOS/gtk-3.0/gtk.css \
   usr/share/themes/Adwaita/gtk-3.0/gtk.css \
@@ -993,69 +945,6 @@ for f in /var/cache/fontconfig/*.cache-*; do
 done
 log "  $(wc -l < /usr/share/nightos/prefetch.list) file nell'elenco"
 
-log "browser predefinito: LibreWolf (repository ufficiale del progetto)"
-# LibreWolf non e' nei repository Debian. Sorgente e pin stanno nel progetto
-# (config/system/apt); la chiave no: si scarica dal sito ufficiale e si accetta
-# solo se l'impronta coincide con quella attesa. Cosi' il progetto non contiene
-# un blob binario che invecchia in silenzio, e alla rotazione della chiave la
-# build si ferma indicando l'impronta nuova invece di fallire dentro apt.
-LIBREWOLF_KEY_URL="https://repo.librewolf.net/pubkey.gpg"
-LIBREWOLF_KEY_FP="662E3CDD6FE329002D0CA5BB40339DD82B12EF16"
-command -v python3 >/dev/null 2>&1 \
-  || { echo "ERRORE: python3 assente, serve per scaricare la chiave del browser" >&2; exit 1; }
-command -v gpg >/dev/null 2>&1 \
-  || { echo "ERRORE: gpg assente, serve per verificare la chiave del browser" >&2; exit 1; }
-install -d -m 0755 /etc/apt/keyrings /etc/apt/sources.list.d /etc/apt/preferences.d
-if ! python3 - "$LIBREWOLF_KEY_URL" /tmp/librewolf.gpg <<'PY'
-import sys, urllib.request
-with urllib.request.urlopen(sys.argv[1], timeout=120) as r:
-    data = r.read()
-with open(sys.argv[2], "wb") as f:
-    f.write(data)
-PY
-then
-  echo "ERRORE: chiave del repository LibreWolf non scaricabile da $LIBREWOLF_KEY_URL" >&2
-  exit 1
-fi
-# gpg vuole un homedir scrivibile: dentro la namespace di build HOME punta
-# all'utente del host e non e' accessibile, quindi se ne usa uno temporaneo.
-GNUPG_TMP=$(mktemp -d /tmp/gnupg.XXXXXX)
-got_fp=$(GNUPGHOME="$GNUPG_TMP" gpg --show-keys --with-colons /tmp/librewolf.gpg 2>/dev/null \
-         | awk -F: '/^fpr:/{print $10; exit}' || true)
-rm -rf "$GNUPG_TMP"
-if [ "$got_fp" != "$LIBREWOLF_KEY_FP" ]; then
-  echo "ERRORE: impronta della chiave del browser inattesa" >&2
-  echo "  attesa:  $LIBREWOLF_KEY_FP" >&2
-  echo "  trovata: ${got_fp:-illeggibile}" >&2
-  echo "  Se LibreWolf ha ruotato la chiave, verifica la nuova impronta sul sito" >&2
-  echo "  ufficiale e aggiorna LIBREWOLF_KEY_FP in scripts/configure-rootfs.sh." >&2
-  exit 1
-fi
-install -m 0644 /tmp/librewolf.gpg /etc/apt/keyrings/librewolf.gpg
-rm -f /tmp/librewolf.gpg
-log "  chiave scaricata e verificata: $LIBREWOLF_KEY_FP"
-install -m 0644 "$CONFIG/apt/librewolf.sources" /etc/apt/sources.list.d/librewolf.sources
-install -m 0644 "$CONFIG/apt/librewolf.pref" /etc/apt/preferences.d/librewolf.pref
-if dpkg-query -W -f='${Status}' librewolf 2>/dev/null | grep -q 'install ok installed'; then
-  log "  gia' installato: $(dpkg-query -W -f='${Version}' librewolf)"
-else
-  apt-get update -qq || { echo "ERRORE: indici APT non aggiornabili (LibreWolf richiede la rete in fase di build)" >&2; exit 1; }
-  apt-get install -y --no-install-recommends "librewolf=${LIBREWOLF_VERSION}" \
-    || { echo "ERRORE: installazione di LibreWolf ${LIBREWOLF_VERSION} non riuscita" >&2; exit 1; }
-fi
-log "rimozione di Firefox ESR (sostituito da LibreWolf)"
-if dpkg-query -W -f='${Status}' firefox-esr 2>/dev/null | grep -q 'install ok installed'; then
-  apt-get purge -y firefox-esr >/dev/null 2>&1 || true
-  apt-get autoremove -y --purge >/dev/null 2>&1 || true
-fi
-# la guardia di Firefox non ha piu' un binario da avviare: si toglie (come le
-# copie di riferimento) anche da un rootfs costruito con la versione precedente
-rm -f /usr/local/bin/firefox-esr /usr/share/nightos/wrappers/firefox-esr
-if dpkg-query -W -f='${Status}' firefox-esr 2>/dev/null | grep -q 'install ok installed'; then
-  echo "ERRORE: firefox-esr e' ancora installato: due browser configurati" >&2
-  exit 1
-fi
-
 # Un solo browser e un solo terminale: le alternative Debian e le associazioni
 # MIME di sistema puntano a quelli. Serve alle applicazioni che chiamano
 # x-www-browser (menu di XFCE, "apri con", collegamenti di altri programmi) e
@@ -1063,9 +952,9 @@ fi
 log "programmi predefiniti (terminale, browser, associazioni MIME)"
 update-alternatives --install /usr/bin/x-terminal-emulator x-terminal-emulator /usr/bin/konsole 60 >/dev/null 2>&1 || true
 update-alternatives --set x-terminal-emulator /usr/bin/konsole >/dev/null 2>&1 || true
-if [ -x /usr/bin/librewolf ]; then
-  update-alternatives --install /usr/bin/x-www-browser x-www-browser /usr/bin/librewolf 60 >/dev/null 2>&1 || true
-  update-alternatives --set x-www-browser /usr/bin/librewolf >/dev/null 2>&1 || true
+if [ -x /usr/bin/firefox-esr ]; then
+  update-alternatives --install /usr/bin/x-www-browser x-www-browser /usr/bin/firefox-esr 60 >/dev/null 2>&1 || true
+  update-alternatives --set x-www-browser /usr/bin/firefox-esr >/dev/null 2>&1 || true
 fi
 install -d -m 0755 /etc/xdg
 cat > /etc/xdg/mimeapps.list <<'EOF'
@@ -1073,11 +962,11 @@ cat > /etc/xdg/mimeapps.list <<'EOF'
 # Nemo e' il gestore file dell'ambiente: l'associazione esplicita evita che
 # l'apertura di una cartella dipenda dall'ordine del cache MIME.
 inode/directory=nemo.desktop;
-x-scheme-handler/http=librewolf.desktop
-x-scheme-handler/https=librewolf.desktop
-x-scheme-handler/ftp=librewolf.desktop
-text/html=librewolf.desktop
-application/xhtml+xml=librewolf.desktop
+x-scheme-handler/http=firefox-esr.desktop
+x-scheme-handler/https=firefox-esr.desktop
+x-scheme-handler/ftp=firefox-esr.desktop
+text/html=firefox-esr.desktop
+application/xhtml+xml=firefox-esr.desktop
 # LibreOffice: ogni formato apre l'applicazione che lo gestisce. I .desktop sono
 # quelli dei pacchetti Debian (nessun launcher duplicato nel progetto).
 application/vnd.oasis.opendocument.text=libreoffice-writer.desktop

@@ -27,7 +27,7 @@ documentation. The rules below keep the codebase small and reviewable.
 
 ```sh
 bash -n <changed scripts>
-./scripts/build.sh verify      # 459 static checks, logs/verify-report.txt
+./scripts/build.sh verify      # 463 static checks, logs/verify-report.txt
 ```
 
 For changes that affect boot, persistence, the session or the updater, run the

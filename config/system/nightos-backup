@@ -82,7 +82,7 @@ tar --zstd -cpf "$part" \
     --exclude='rollback' \
     --exclude='home/*/.cache' \
     --exclude='home/*/.local/share/Trash' \
-    --exclude='home/*/.librewolf/*/cache2' \
+    --exclude='home/*/.mozilla/firefox/*/cache2' \
     -C "$PERSIST" home overlay/upper || tar_rc=$?
 if [ "$tar_rc" -ge 2 ]; then
     rm -f "$part"

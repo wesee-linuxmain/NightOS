@@ -136,6 +136,8 @@ jobs:
             dist/NightOS-${{ inputs.version }}.img
             dist/release/nightos-update.txt
             dist/release/nightos-update.txt.sig
+            dist/release/nightos-update-system
+            dist/release/nightos-update-system.sig
             dist/release/nightos.squashfs
             dist/release/vmlinuz
             dist/release/initrd.img
@@ -178,8 +180,11 @@ jobs:
           gh release create "v${NIGHTOS_VERSION}" "${ARGS[@]}"
           # Una release senza kernel, initramfs o menu GRUB non e' installabile
           # come aggiornamento completo: la pubblicazione fallisce qui.
-          for want in nightos-update.txt nightos-update.txt.sig nightos.squashfs \
-                      vmlinuz initrd.img grub.cfg recovery.cfg BOOTX64.EFI core.img \
+          for want in nightos-update.txt nightos-update.txt.sig \
+                      nightos-update-system nightos-update-system.sig \
+                      nightos.squashfs vmlinuz initrd.img grub.cfg recovery.cfg \
+                      BOOTX64.EFI core.img \
+                      "NightOS-${NIGHTOS_VERSION}-x86_64.iso" \
                       "SHA256SUMS-${NIGHTOS_VERSION}"; do
             gh release view "v${NIGHTOS_VERSION}" --json assets \
               --jq '.assets[].name' | grep -qx "$want" \

@@ -6,7 +6,7 @@ repair it. User-facing documentation lives in [`README.md`](../README.md).
 ## Design
 
 NightOS is a Debian 13 ("trixie") live system built around XFCE, Nemo, Konsole
-and LibreWolf. It boots on BIOS Legacy and UEFI from the same hybrid image and
+and Firefox ESR. It boots on BIOS Legacy and UEFI from the same hybrid image and
 never installs to the internal disk.
 
 - **Read-only system.** `/` comes from a squashfs image mounted read-only. The
@@ -35,11 +35,21 @@ Layout of a USB image (8 GiB nominal):
 | MBR + gap | BIOS boot code (`boot.img` + `core.img` from `core.cfg`) |
 | `NIGHTOS-SYS` (FAT, p1) | kernel, initramfs, GRUB, squashfs, boot metadata |
 | `NIGHTOS-PERSIST` (ext4, p2) | `/home` and overlay |
-| `NIGHTOS-B` (FAT, p3) | slot B kernel/initramfs after the first update |
+| `NIGHTOS-B` (FAT32, MBR type 0x83, p3) | slot B kernel/initramfs after the first update |
 
 The order matters: the persistence sits between the two slots, so an update
 writes only `p3` and the user data in `p2` is never part of what is replaced.
 No component writes to the whole device while running.
+
+**Single boot entry.** UEFI firmware lists FAT32 partitions as boot choices
+even when they contain no `EFI/BOOT` loader: with slot B typed 0x0c the boot
+menu showed both "Partition 1" and "Partition 3". Only `p1` is an EFI System
+Partition (type 0xef, boot flag) and holds `/EFI/BOOT/BOOTX64.EFI`; `p3` is
+still FAT32 for slot B but has MBR type 0x83 (Linux) and no boot flag. GRUB
+and Linux read the filesystem, not the MBR type, so slot B and A/B updates are
+unchanged. Some firmware may still list any partition it recognizes: the boot
+menu belongs to the firmware, and in that case the working layout is kept.
+The change is one MBR type byte and is reversible without touching data.
 
 The ISO is a hybrid image: El Torito BIOS boot plus an EFI system partition,
 sharing the same kernel, initramfs and squashfs.
@@ -88,7 +98,7 @@ scripts/
   mk-iso.sh               hybrid ISO
   write-bios-boot.sh      shared MBR/core.img writer (build and repair)
   repair-bios-boot.sh     repairs already-written 1.2 BIOS media
-  verify.sh               static and image-level verification (459 checks)
+  verify.sh               static and image-level verification (463 checks)
   write-usb.sh            safe writer (image, or ISO + automatic persistence)
   nightos-release.sh      signed release manifest generation
   nightos-keys.sh         project signing key management
@@ -107,7 +117,7 @@ shared by the build and by `nightos-mkinitramfs`). Build-side helpers live in
 `scripts/lib/`. A helper used by a second script must move into a library, not
 be copied.
 
-Documents: [`RELEASE-NOTES-<version>.md`](RELEASE-NOTES-1.4.md) for a release,
+Documents: [`RELEASE-NOTES-<version>.md`](RELEASE-NOTES-1.5.md) for a release,
 [`../CHANGELOG.md`](../CHANGELOG.md) for the history,
 [`../SECURITY.md`](../SECURITY.md) for the guarantees,
 [`../CONTRIBUTING.md`](../CONTRIBUTING.md) for the workflow.
@@ -129,14 +139,14 @@ installed under `tools/` by `prepare`.
 ./scripts/build.sh configure    # system configuration inside the rootfs
 ./scripts/build.sh initramfs
 ./scripts/build.sh squashfs
-./scripts/build.sh image        # dist/NightOS-<version>.img
+./scripts/build.sh image        # build/out/NightOS-<version>.img
 ./scripts/build.sh iso          # dist/NightOS-<version>-x86_64.iso
 ./scripts/build.sh verify       # static verification, writes logs/verify-report.txt
 ```
 
 `./scripts/build.sh all` runs every phase in order. Builds are reproducible:
-`SOURCE_DATE_EPOCH`, the Debian snapshot mirror and the LibreWolf version are
-pinned in `config/build.conf`.
+`SOURCE_DATE_EPOCH` and the Debian snapshot mirror (which pins the package
+versions, including Firefox ESR) are set in `config/build.conf`.
 
 The ISO is written directly to `dist/`; the USB image is built in `build/out/`
 so that a test build cannot silently replace a released artifact. GitHub

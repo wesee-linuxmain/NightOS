@@ -179,7 +179,9 @@ LABEL_ID=$(printf '%s\n' "$DUMP" | sed -n 's/^label-id: *//p' | head -1)
     echo "unit: sectors"
     echo "$P1 : start=$S1, size=$Z1, type=c, bootable"
     echo "$P2 : start=$S2, size=$NEW_Z2, type=83"
-    echo "$P3 : start=$P3_START, size=$P3_SIZE, type=c"
+    # tipo 83 (Linux): lo slot B e' FAT32, ma il firmware UEFI non deve
+    # elencarlo come seconda voce di avvio.
+    echo "$P3 : start=$P3_START, size=$P3_SIZE, type=83"
 } | sfdisk --force -q "$DEV" >/dev/null 2>&1 || die "scrittura della tabella non riuscita (tabella invariata)"
 sync
 blockdev --rereadpt "$DEV" 2>/dev/null || true

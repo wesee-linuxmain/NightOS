@@ -810,14 +810,14 @@ msgstr "senza programma:$dead"
 msgid "XFCE shutdown guard installed (one request at a time)"
 msgstr "guardia di spegnimento XFCE installata (una richiesta alla volta)"
 
-msgid "no orphan LibreWolf profile lock"
-msgstr "nessun lock di profilo LibreWolf orfano"
+msgid "Firefox ESR is the default browser"
+msgstr "Firefox ESR e' il browser predefinito"
 
-msgid "$orphans lock without a process"
-msgstr "$orphans lock senza processo"
+msgid "x-www-browser points to %s"
+msgstr "x-www-browser punta a %s"
 
-msgid "LibreWolf start with lock handling"
-msgstr "avvio di LibreWolf con gestione dei lock"
+msgid "/usr/bin/firefox-esr missing or another browser installed"
+msgstr "/usr/bin/firefox-esr assente o un altro browser installato"
 
 msgid "no systemd unit in failed state"
 msgstr "nessuna unita' systemd in stato failed"
@@ -1100,9 +1100,6 @@ msgstr "assente"
 
 msgid "/usr/local/bin/xfce4-session-logout missing or conflicting"
 msgstr "/usr/local/bin/xfce4-session-logout assente o in conflitto"
-
-msgid "/usr/local/bin/librewolf or /usr/share/librewolf/librewolf missing"
-msgstr "/usr/local/bin/librewolf o /usr/share/librewolf/librewolf assente"
 
 msgid "unknown option: %s (try --help)"
 msgstr "opzione sconosciuta: %s (prova --help)"

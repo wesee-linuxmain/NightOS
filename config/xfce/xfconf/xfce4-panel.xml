@@ -45,7 +45,7 @@
       <!-- collegamenti ai .desktop delle applicazioni installate: nessuna voce
            aggiunta a mano, cosi' il pannello non puo' puntare a programmi assenti -->
       <property name="items" type="array">
-        <value type="string" value="librewolf.desktop"/>
+        <value type="string" value="firefox-esr.desktop"/>
         <value type="string" value="nemo.desktop"/>
         <value type="string" value="org.kde.konsole.desktop"/>
       </property>

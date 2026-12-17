@@ -120,6 +120,10 @@ cp "$EFI_STAGE/EFI/BOOT/BOOTX64.EFI" "$TREE/EFI/BOOT/BOOTX64.EFI"
 log "ISO finale: MBR ibrido + El Torito, senza GPT/APM"
 MBR_IMG=/usr/lib/grub/i386-pc/boot_hybrid.img
 [ -f "$MBR_IMG" ] || die "boot_hybrid.img assente ($MBR_IMG): serve grub-pc-bin"
+# --grub2-mbr e' il patcher corretto per boot_hybrid.img: scrive in 0x1b0 il
+# LBA (in settori da 512) del core BIOS, cioe' immagine El Torito + 4 settori.
+# -isohybrid-mbr e' il patcher SYSLINUX e faceva partire il BIOS da USB/disk
+# dal primo settore di eltorito.img (stub CD): il boot si fermava a "GRUB _".
 xorriso -as mkisofs -o "$ISO" \
   --modification-date="$ISO_DATE" \
   --set_all_file_dates "$ISO_DATE" \
@@ -129,10 +133,37 @@ xorriso -as mkisofs -o "$ISO" \
   -b boot/grub/i386-pc/eltorito.img -no-emul-boot -boot-load-size 4 \
   -boot-info-table --grub2-boot-info \
   -eltorito-alt-boot -e efi.img -no-emul-boot \
-  -isohybrid-mbr "$MBR_IMG" \
+  --grub2-mbr "$MBR_IMG" \
   -R -J -joliet-long -cache-inodes "$TREE" 2>&1 | sed 's/^/  /'
 
 [ -f "$ISO" ] || die "ISO non creata"
+
+# --grub2-mbr lascia vuota la tabella MBR: aggiunge la sola voce ISO9660 che
+# rappresenta il supporto (tipo 0x17, inizio 0, attiva), come -isohybrid-mbr.
+# Senza questa voce il firmware UEFI/USB non trova la partizione del supporto
+# e usb_create_persist non potrebbe aggiungere NIGHTOS-PERSIST.
+python3 - "$ISO" <<'PY' || die "patch della voce MBR ISO9660 non riuscita"
+import os, struct, sys
+path = sys.argv[1]
+size = os.path.getsize(path)
+if size % 512 or size == 0 or size // 512 > 0xffffffff:
+    sys.exit('dimensione ISO non valida per la MBR')
+sectors = size // 512
+with open(path, 'r+b') as f:
+    mbr = bytearray(f.read(512))
+    if bytes(mbr[510:512]) != b'\x55\xaa':
+        sys.exit('firma MBR assente')
+    lba = sectors - 1
+    cyl, head, sec = lba // (64 * 32), (lba // 32) % 64, lba % 32 + 1
+    if cyl > 1023:
+        cyl, head, sec = 1023, 254, 63
+    mbr[446:510] = bytes(64)
+    mbr[446:462] = bytes((0x80, 0, 1, 0, 0x17,
+                           head, sec | ((cyl >> 8) & 3), cyl & 0xff)) + \
+                    struct.pack('<II', 0, sectors)
+    f.seek(0)
+    f.write(mbr)
+PY
 
 # Controllo bloccante della struttura: niente GPT/APM, MBR + entrambi i boot.
 AREA=$(xorriso -indev "$ISO" -report_system_area plain 2>/dev/null)
@@ -141,6 +172,8 @@ if printf '%s\n' "$AREA" | grep -qiE '(^|[[:space:]])(GPT|APM)([[:space:]]|$)'; 
 fi
 printf '%s\n' "$AREA" | grep -q 'System area summary: MBR' \
   || die "la ISO non ha un MBR ibrido"
+printf '%s\n' "$AREA" | grep -qE 'MBR partition[[:space:]]*:[[:space:]]*1[[:space:]]+0x80[[:space:]]+0x17[[:space:]]+0[[:space:]]+[0-9]+' \
+  || die "la ISO non ha la partizione MBR ISO9660 attiva"
 ET=$(xorriso -indev "$ISO" -report_el_torito plain 2>/dev/null)
 printf '%s\n' "$ET" | grep -q 'BIOS' || die "El Torito BIOS assente"
 printf '%s\n' "$ET" | grep -q 'UEFI' || die "El Torito UEFI assente"

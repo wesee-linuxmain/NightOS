@@ -71,6 +71,23 @@ PY
 # _usb_mbr_set_size DEV|FILE NUM BYTES: variante che conserva inizio e tipo.
 _usb_mbr_set_size() { _usb_mbr_set_entry "$1" "$2" "" "$3" ""; }
 
+# usb_set_part_type DEV|FILE NUM TYPE_HEX: cambia solo il tipo MBR di una voce
+# esistente; inizio, dimensione, flag di avvio e CHS restano invariati.
+usb_set_part_type() {
+  python3 - "$1" "$2" "$3" <<'PY'
+import sys
+p, num, ptype = sys.argv[1], int(sys.argv[2]), sys.argv[3]
+with open(p, 'r+b') as f:
+    mbr = bytearray(f.read(512))
+    if len(mbr) < 512 or bytes(mbr[510:512]) != b'\x55\xaa':
+        sys.exit(2)
+    off = 446 + (num - 1) * 16
+    mbr[off + 4] = int(ptype, 16)
+    f.seek(0)
+    f.write(mbr)
+PY
+}
+
 # usb_part_table DEV|FILE: "<numero> <inizio> <dimensione>" in byte, numerico.
 usb_part_table() {
   _usb_mbr_entries "$1" 2>/dev/null | awk 'NF == 3'
@@ -217,7 +234,9 @@ usb_write_adaptive() {
     newsize=$(( p3_start - p2_start ))
     p3_size=$(( size - p3_start ))
     _usb_mbr_set_size "$dst" 2 "$newsize" || return 1
-    _usb_mbr_set_entry "$dst" 3 "$p3_start" "$p3_size" 0c || return 1
+    # tipo 0x83 (Linux) e non 0x0c (FAT32 LBA): il firmware UEFI non elenca
+    # lo slot B come seconda voce di avvio; il filesystem resta FAT32.
+    _usb_mbr_set_entry "$dst" 3 "$p3_start" "$p3_size" 83 || return 1
     usb_persist_create "$dst" "$p2_start" "$newsize" || return 1
     usb_sysb_create "$dst" "$p3_start" "$p3_size" || return 1
   else

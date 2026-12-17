@@ -1,17 +1,16 @@
-# NightOS 1.3 - elenco pacchetti del rootfs (configurazione minimale)
+# NightOS 1.5 - elenco pacchetti del rootfs (configurazione minimale)
 # Base: Debian 13 "trixie" amd64 (stable, 13.7). Installazione --no-install-recommends.
 # Ogni voce riporta accanto la propria motivazione; le applicazioni richieste
-# sono LibreWolf, Nemo, Konsole e la suite LibreOffice completa.
+# sono Firefox ESR, Nemo, Konsole e la suite LibreOffice completa.
 #
 # Regola: qui c'e' solo cio' che serve al sistema per avviarsi, gestirsi e offrire
-# le applicazioni richieste (LibreWolf, Nemo, Konsole, LibreOffice). Tutto il
+# le applicazioni richieste (Firefox ESR, Nemo, Konsole, LibreOffice). Tutto il
 # resto si installa con APT quando serve. Niente doppioni: un solo browser, un
 # solo file manager, un solo terminale, una sola suite office, nessun ambiente
 # di sviluppo.
 #
-# LibreWolf non e' nei repository Debian e non compare qui: configure-rootfs.sh
-# lo installa dal repository ufficiale del progetto (config/system/apt/) e
-# rimuove Firefox ESR.
+# Firefox ESR e' il browser predefinito ed e' l'unico browser installato:
+# configure-rootfs.sh rimuove l'eventuale LibreWolf da un rootfs precedente.
 
 # --- sistema base / init ---
 busybox-static            # shell di recupero e initramfs
@@ -25,9 +24,9 @@ procps                    # ps, free, top: gestione dei processi
 bash
 locales                   # en_US.UTF-8 (predefinito) e it_IT.UTF-8
 console-setup             # font e mappa della console
-keyboard-configuration    # tastiera (us predefinita, it selezionabile al primo avvio)
+keyboard-configuration    # tastiera (italiano predefinito, inglese con Alt+Shift)
 tzdata                    # fuso orario Europe/Rome
-ca-certificates           # HTTPS per APT e per il repository del browser
+ca-certificates           # certificati HTTPS per APT e per Firefox ESR
 sudo                      # comandi NightOS e amministrazione senza login root
 nano                      # unico editor testuale di sistema
 less                      # lettura di log e file lunghi
@@ -68,7 +67,7 @@ xserver-xorg-input-all        # tastiere, touchpad, mouse
 x11-xserver-utils             # xrandr, xrdb, xset: usati dalla sessione XFCE
 xkb-data                      # layout tastiera per X
 # Accelerazione video VA-API: senza i driver la decodifica video resta sulla
-# CPU (LibreWolf usa molta CPU su video e puo' risultare poco reattivo).
+# CPU (un browser usa molta CPU su video e puo' risultare poco reattivo).
 mesa-va-drivers               # driver VA-API Mesa (Intel/AMD)
 intel-media-va-driver         # Intel Gen8+ (iHD)
 i965-va-driver                # Intel precedenti a Gen8 (i965)
@@ -99,6 +98,7 @@ lightdm-gtk-greeter
 light-locker                   # blocco sessione: copre la sessione sulla stessa VT (autostart fornito dal pacchetto)
 
 # --- applicazioni richieste ---
+firefox-esr                   # browser web predefinito (unico browser)
 nemo                          # file manager (Cinnamon, disponibile in trixie)
 libgdk-pixbuf2.0-bin        # anteprime (miniature) delle immagini in Nemo
 konsole                       # terminale (KDE, disponibile in trixie)
@@ -151,7 +151,7 @@ nftables                      # firewall NightOS (policy in ingresso: drop)
 
 # --- audio ---
 pipewire                      # server audio moderno (basso consumo)
-pipewire-pulse                # compatibilita' PulseAudio (LibreWolf, XFCE)
+pipewire-pulse                # compatibilita' PulseAudio (Firefox ESR, XFCE)
 wireplumber                   # gestione dispositivi audio
 alsa-utils                    # alsamixer per la diagnostica
 pavucontrol                   # scelta dispositivi e volumi per applicazione

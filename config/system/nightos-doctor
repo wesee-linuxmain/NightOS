@@ -30,13 +30,12 @@ PASS=0; WARN=0; FAIL=0
 ok()   { printf '  %s%-7s%s %s\n' "${GREEN:-}" "$(n_ 'PASS')" "${N:-}" "$*"; PASS=$((PASS + 1)); }
 wa()   { printf '  %s%-7s%s %s\n' "${YELLOW:-}" "$(n_ 'WARNING')" "${N:-}" "$*"; WARN=$((WARN + 1)); }
 ko()   { printf '  %s%-7s%s %s\n' "${RED:-}" "$(n_ 'ERROR')" "${N:-}" "$*"; FAIL=$((FAIL + 1)); }
-hdr()  { printf '\n%s== %s ==%s\n' "${BLUE:-}" "$*" "${N:-}"; }
 
 printf "$(n_ 'NightOS doctor - %s\n')" "$(date -Is)"
 printf 'host: %s - kernel %s\n' "$(uname -n)" "$(uname -r)"
 
 # ---------------------------------------------------------------- identita'
-hdr "$(n_ 'System')"
+nightos_section "$(n_ 'System')"
 if [ -r /etc/nightos-release ]; then
     # shellcheck disable=SC1091
     ver=$(. /etc/nightos-release && printf '%s' "${NIGHTOS_VERSION:-?}")
@@ -57,7 +56,7 @@ else
 fi
 
 # ---------------------------------------------------------------- integrita'
-hdr "$(n_ 'Component integrity')"
+nightos_section "$(n_ 'Component integrity')"
 MANIFEST=/usr/share/nightos/manifest.sha256
 if [ -r "$MANIFEST" ]; then
     bad=0
@@ -76,7 +75,7 @@ else
 fi
 
 # ---------------------------------------------------------------- supporto
-hdr "$(n_ 'Medium and partitions')"
+nightos_section "$(n_ 'Medium and partitions')"
 bootdev=$(nightos_boot_partition || true)
 persistdev=$(nightos_persist_partition || true)
 if [ -n "$bootdev" ]; then
@@ -91,7 +90,7 @@ else
 fi
 
 # ---------------------------------------------------------------- persistenza
-hdr "$(n_ 'Persistence')"
+nightos_section "$(n_ 'Persistence')"
 if nightos_persist_active; then
     used=$(df -P "$NIGHTOS_PERSIST" 2>/dev/null | awk 'NR==2 { print $5 }' | tr -d '%')
     avail=$(df -h --output=avail "$NIGHTOS_PERSIST" 2>/dev/null | tail -1 | xargs)
@@ -117,7 +116,7 @@ if [ -r /run/nightos/usb-safe-remove ]; then
 fi
 
 # ---------------------------------------------------------------- risorse
-hdr "$(n_ 'Resources')"
+nightos_section "$(n_ 'Resources')"
 mem_total=$(awk '/^MemTotal:/{print int($2/1024)}' /proc/meminfo)
 mem_avail=$(awk '/^MemAvailable:/{print int($2/1024)}' /proc/meminfo)
 printf "$(n_ '  total RAM %d MiB, available %d MiB\n')" "$mem_total" "$mem_avail"
@@ -134,7 +133,7 @@ printf "$(n_ '  root (%s): %s free, %s%% used\n')" "$([ -f /run/nightos/boot-mod
 case "${root_used:-0}" in ''|*[!0-9]*) : ;; *) [ "$root_used" -ge 90 ] && ko "$(nf_ 'writable overlay almost full (%s%%): free some space' "$root_used")" || ok "$(n_ 'writable overlay with headroom')" ;; esac
 
 # ---------------------------------------------------------------- kernel
-hdr "$(n_ 'Kernel and drivers')"
+nightos_section "$(n_ 'Kernel and drivers')"
 missing=""
 for m in usbhid hid-generic usb-storage sd_mod squashfs overlay loop ext4 vfat; do
     if grep -q "^$(printf '%s' "$m" | tr '-' '_') " /proc/modules 2>/dev/null; then
@@ -152,7 +151,7 @@ else
 fi
 
 # ---------------------------------------------------------------- firmware
-hdr "Firmware"
+nightos_section "Firmware"
 fw_missing=""
 if nightos_have dmesg; then
     fw_missing=$(dmesg 2>/dev/null | grep -ci 'firmware.*\(failed\|not found\|missing\)' || true)
@@ -167,7 +166,7 @@ for d in iwlwifi amdgpu nvidia brcm mediatek intel/sof; do
 done
 
 # ---------------------------------------------------------------- rete
-hdr "$(n_ 'Network')"
+nightos_section "$(n_ 'Network')"
 addrs=$(ip -o -4 addr show 2>/dev/null | awk '$2 != "lo" { print $2 }' | sort -u | paste -sd' ' -)
 [ -n "$addrs" ] && ok "$(nf_ 'interfaces with IPv4: %s' "$addrs")" || ko "$(n_ 'no network interface with IPv4')"
 if ip route show default 2>/dev/null | grep -q 'default'; then
@@ -187,14 +186,14 @@ if nightos_have nft; then
 fi
 
 # ---------------------------------------------------------------- servizi
-hdr "$(n_ 'Services')"
+nightos_section "$(n_ 'Services')"
 for s in dbus lightdm NetworkManager; do
     state=$(systemctl is-active "$s" 2>/dev/null || true)
     [ "$state" = active ] && ok "$s running" || wa "$s: ${state:-unknown}"
 done
 
 # ---------------------------------------------------------------- boot log
-hdr "$(n_ 'Boot errors')"
+nightos_section "$(n_ 'Boot errors')"
 blog=""
 for f in /run/nightos/boot.log /var/log/nightos-boot.log; do
     [ -r "$f" ] && blog="$f" && break

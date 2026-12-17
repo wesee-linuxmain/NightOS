@@ -1,7 +1,7 @@
 # NightOS: applicazioni predefinite di XFCE
 # Il file originale di xfce4-helpers viene conservato tramite dpkg-divert.
 # I valori sono nomi di helper in /usr/share/xfce4/helpers: x-terminal-emulator
-# e x-www-browser sono gli alternative gia' impostati su Konsole e LibreWolf.
+# e x-www-browser sono gli alternative gia' impostati su Konsole e Firefox ESR.
 WebBrowser=debian-sensible-browser
 TerminalEmulator=debian-x-terminal-emulator
 FileManager=nightos-nemo

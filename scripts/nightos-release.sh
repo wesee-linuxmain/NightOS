@@ -114,12 +114,22 @@ for f in "$KERNEL" "$INITRAMFS" "$GRUB_CFG" "$RECOVERY_CFG"; do
     [ -s "$f" ] || die "componente mancante: $f"
 done
 if [ "$WITH_EFI" = auto ]; then
-    [ -s "$EFI" ] || { WITH_EFI=no; printf 'avviso: %s assente, bootloader UEFI non pubblicato\n' "$EFI" >&2; }
+    if [ -s "$EFI" ]; then
+        WITH_EFI=yes
+    else
+        WITH_EFI=no
+        printf 'avviso: %s assente, bootloader UEFI non pubblicato\n' "$EFI" >&2
+    fi
 else
     [ -s "$EFI" ] || die "bootloader UEFI mancante: $EFI"
 fi
 if [ "$WITH_CORE" = auto ]; then
-    [ -s "$CORE" ] || { WITH_CORE=no; printf 'avviso: %s assente, core.img non pubblicato\n' "$CORE" >&2; }
+    if [ -s "$CORE" ]; then
+        WITH_CORE=yes
+    else
+        WITH_CORE=no
+        printf 'avviso: %s assente, core.img non pubblicato\n' "$CORE" >&2
+    fi
 else
     [ -s "$CORE" ] || die "core.img mancante: $CORE"
 fi

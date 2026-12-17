@@ -15,6 +15,7 @@ cd "$PROJECT_DIR"
 # configurazione centrale: nomi, capienza e percorsi degli artefatti
 . "$PROJECT_DIR/scripts/lib/config.sh"
 nightos_config_load || { printf 'image: configurazione centrale non valida\n' >&2; exit 1; }
+. "$PROJECT_DIR/scripts/lib/usb.sh"
 ROOTFS="$NIGHTOS_BUILD/rootfs"
 BUILD="$NIGHTOS_BUILD"
 OUTDIR="$NIGHTOS_DIST"
@@ -85,6 +86,12 @@ parted -s "$IMG" set 1 esp on
 parted -s "$IMG" set 1 boot on
 parted -s "$IMG" unit MiB mkpart primary ext4 $(( 1 + SYS_MB )) $(( 1 + SYS_MB + PERSIST_MB ))
 parted -s "$IMG" unit MiB mkpart primary fat32 $(( 1 + SYS_MB + PERSIST_MB )) 100%
+# Lo slot B resta FAT32 come filesystem, ma il tipo MBR e' 0x83 (Linux) e non
+# 0x0c (FAT32 LBA): il firmware UEFI elenca come voci di avvio le partizioni
+# FAT32 anche senza EFI/BOOT e mostrava "Partizione 3" oltre alla 1. Con 0x83
+# la chiavetta compare una sola volta; GRUB e il kernel leggono il filesystem,
+# non il tipo MBR. La partizione 1 resta ESP (0xef) con flag di avvio.
+usb_set_part_type "$IMG" 3 83
 parted -s "$IMG" unit MiB print
 
 log "filesystem FAT32 sulla partizione di avvio+sistema"

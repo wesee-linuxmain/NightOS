@@ -18,7 +18,7 @@ avviata da USB o ISO senza installare nulla sul disco interno.
 - Persistenza dei dati su partizione ext4 dedicata (`NIGHTOS-PERSIST`) e
   partizione di sistema read-only in SquashFS.
 - Supporto BIOS Legacy e UEFI dallo stesso supporto.
-- Nemo come file manager, Konsole come terminale, LibreWolf come browser e
+- Nemo come file manager, Konsole come terminale, Firefox ESR come browser e
   LibreOffice per la produttivita'. Nessun client di posta predefinito.
 - Riparazione dell'area di avvio BIOS per i supporti 1.2 gia' scritti:
   `sudo scripts/repair-bios-boot.sh --image /dev/sdX --yes`.

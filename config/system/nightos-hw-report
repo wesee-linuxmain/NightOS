@@ -22,7 +22,6 @@ while [ $# -gt 0 ]; do
 done
 [ -n "$EXPORT" ] && exec > >(tee "$EXPORT") 2>&1
 
-hdr()   { printf '\n== %s ==\n' "$*"; }
 field() { printf '  %-22s %s\n' "$1" "$2"; }
 
 printf "$(n_ 'NightOS hw-report - %s\n')" "$(date -Is)"
@@ -30,7 +29,7 @@ field "kernel" "$(uname -r)"
 field "$(n_ 'architecture')" "$(uname -m)"
 
 # ---------------------------------------------------------------- CPU / RAM
-hdr "CPU"
+nightos_section "CPU"
 model=$(awk -F': ' '/^model name/{ print $2; exit }' /proc/cpuinfo)
 flags=$(awk -F': ' '/^flags/{ print $2; exit }' /proc/cpuinfo)
 field "$(n_ 'model')" "${model:-$(n_ 'unknown')}"
@@ -42,7 +41,7 @@ case " $flags " in
     *)             field "$(n_ 'vector')" "$(n_ 'unknown')" ;;
 esac
 
-hdr "$(n_ 'Memory')"
+nightos_section "$(n_ 'Memory')"
 field "$(n_ 'total RAM')" "$(awk '/^MemTotal:/{printf "%d MiB", $2/1024}' /proc/meminfo)"
 field "$(n_ 'available RAM')" "$(awk '/^MemAvailable:/{printf "%d MiB", $2/1024}' /proc/meminfo)"
 field "swap" "$(awk '/^SwapTotal:/{printf "%d MiB", $2/1024}' /proc/meminfo)"
@@ -55,7 +54,7 @@ pci() {   # pci <pattern lspci> <etichetta>
     [ -n "$out" ] && printf "  %s:\n%s\n" "$(n_ "$2")" "$out" || field "$(n_ "$2")" "$(n_ 'not detected')"
 }
 
-hdr "GPU"
+nightos_section "GPU"
 pci 'vga compatible controller|3d controller|display controller' "graphics adapters"
 # Lo stato (driver KMS, renderer, accelerazione) ha una sola fonte: nightos-gpu.
 if nightos_have nightos-gpu; then
@@ -64,17 +63,17 @@ else
     field "$(n_ 'state')" "nightos-gpu not available"
 fi
 
-hdr "$(n_ 'Storage')"
+nightos_section "$(n_ 'Storage')"
 pci 'sata|nvme|raid|ide interface' "storage controllers"
 field "$(n_ 'disks')" "$(lsblk -dno NAME,SIZE,MODEL 2>/dev/null | awk '{ printf "%s(%s) ", $1, $2 }')"
 
-hdr "USB"
+nightos_section "USB"
 pci 'usb controller' "controller USB"
 field "$(n_ 'USB devices')" "$(lsusb 2>/dev/null | wc -l)"
 nightos_have lsusb && lsusb 2>/dev/null | sed 's/^/    /' | head -20
 
 # ---------------------------------------------------------------- rete
-hdr "$(n_ 'Network')"
+nightos_section "$(n_ 'Network')"
 pci 'ethernet|network controller' "network adapters"
 field "$(n_ 'interfaces')" "$(ip -o link show 2>/dev/null | awk -F': ' '{ print $2 }' | paste -sd' ' -)"
 nightos_have nmcli && { printf '  NetworkManager:\n'; nmcli -t -f DEVICE,TYPE,STATE device 2>/dev/null | sed 's/^/    /'; }
@@ -85,12 +84,12 @@ fi
 nightos_have rfkill && { printf '  Radio:\n'; rfkill list 2>/dev/null | sed 's/^/    /'; }
 
 # ---------------------------------------------------------------- audio / bt
-hdr "Audio"
+nightos_section "Audio"
 pci 'audio device|multimedia audio' "audio controllers"
 nightos_have aplay && aplay -l 2>/dev/null | sed 's/^/    /'
 field "$(n_ 'audio server')" "$(systemctl is-active pipewire 2>/dev/null || echo "$(n_ 'not running')")"
 
-hdr "Bluetooth"
+nightos_section "Bluetooth"
 if nightos_have lsusb && lsusb 2>/dev/null | grep -qi bluetooth; then
     field "$(n_ 'adapter')" "$(n_ 'USB Bluetooth detected')"
 elif nightos_have lspci && lspci 2>/dev/null | grep -qi bluetooth; then
@@ -100,7 +99,7 @@ else
 fi
 
 # ---------------------------------------------------------------- firmware
-hdr "$(n_ 'Drivers and firmware')"
+nightos_section "$(n_ 'Drivers and firmware')"
 field "$(n_ 'loaded modules')" "$(lsmod 2>/dev/null | awk 'NR>1 { print $1 }' | wc -l)"
 if nightos_have dmesg; then
     miss=$(dmesg 2>/dev/null | grep -i 'firmware' | grep -iE 'failed|not found|missing' | head -20)

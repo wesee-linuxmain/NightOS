@@ -104,10 +104,10 @@ slot from GRUB (or the "previous kernel" entry), not a button in the desktop.
 ## Download
 
 The published release is
-[NightOS 1.4](https://github.com/wesee-linuxmain/NightOS/releases/tag/v1.4)
-(`NightOS-1.4-x86_64.iso`, `NightOS-1.4.img.gz`, `SHA256SUMS-1.4`).
-Changes are listed in [`docs/RELEASE-NOTES-1.4.md`](docs/RELEASE-NOTES-1.4.md)
-and [`CHANGELOG.md`](CHANGELOG.md). Release 1.3 and its artifacts remain
+[NightOS 1.5](https://github.com/wesee-linuxmain/NightOS/releases/tag/v1.5)
+(`NightOS-1.5-x86_64.iso`, `NightOS-1.5.img.gz`, `SHA256SUMS-1.5`).
+Changes are listed in [`docs/RELEASE-NOTES-1.5.md`](docs/RELEASE-NOTES-1.5.md)
+and [`CHANGELOG.md`](CHANGELOG.md). Release 1.4 and its artifacts remain
 available for historical reference.
 
 The artifacts of the current source tree are built locally (see
@@ -189,9 +189,10 @@ level.
 ## First boot
 
 NightOS starts with the GRUB menu (BIOS Legacy or UEFI) and then the first-boot
-wizard. Choose the language, create the user account and password, and confirm
-the keyboard layout. The choices are stored on the persistent partition and
-survive reboots. The default session is XFCE with Nemo, Konsole and LibreWolf.
+wizard. Choose the language and create the user account and password; the
+keyboard starts as Italian and Alt+Shift switches to English. The choices are
+stored on the persistent partition and survive reboots. The default session is
+XFCE with Nemo, Konsole and Firefox ESR.
 
 ## Recovery and troubleshooting
 
@@ -208,7 +209,7 @@ the partition table and repairs only the boot area. For update problems run
 | Document | Contents |
 | --- | --- |
 | [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md) | architecture, repository layout, build phases, tests, BIOS repair, release process |
-| [`docs/RELEASE-NOTES-1.4.md`](docs/RELEASE-NOTES-1.4.md) | what changed in 1.4 |
+| [`docs/RELEASE-NOTES-1.5.md`](docs/RELEASE-NOTES-1.5.md) | what changed in 1.5 |
 | [`CHANGELOG.md`](CHANGELOG.md) | changes of every published release |
 | [`SECURITY.md`](SECURITY.md) | security policy and guarantees enforced by the code |
 | [`CONTRIBUTING.md`](CONTRIBUTING.md) | how to report, change and verify a contribution |
@@ -224,7 +225,7 @@ the partition table and repairs only the boot area. For update problems run
 
 ## Desktop
 
-XFCE: panel with application menu, launchers, task list, network and audio indicators, clock, and a NightOS wallpaper and logo. The default browser is LibreWolf; the file manager is Nemo and the terminal is Konsole.
+XFCE: panel with application menu, launchers, task list, network and audio indicators, clock, and a NightOS wallpaper and logo. The default browser is Firefox ESR; the file manager is Nemo and the terminal is Konsole.
 
 ## License
 

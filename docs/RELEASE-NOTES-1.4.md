@@ -110,7 +110,7 @@ removes duplicated helpers and reorganizes the documentation.
   protocol as 1.3: updates between 1.3 and 1.4 follow the normal A/B path.
 - Media created by 1.0 (one system partition) still needs
   `sudo nightos-migrate-ab`; 1.1/1.2 media are upgraded in place.
-- BIOS Legacy and UEFI, XFCE, LibreWolf, Nemo and Konsole are unchanged.
+- BIOS Legacy and UEFI, XFCE, Firefox ESR, Nemo and Konsole are unchanged.
 
 ## Known limitations
 
